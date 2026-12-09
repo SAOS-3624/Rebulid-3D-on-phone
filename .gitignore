@@ -38,3 +38,5 @@ space3d/data-real/
 *.f32
 # 单目深度生成的派生数据集（ZipDepth 输出，可由 tools/zipdepth_to_dsh.py 重生成）
 space3d/data-mono/
+# ZipDepth 原始逆深度（可由 tools/zipdepth_raw.py 重生成）
+space3d/data-mono-raw/
