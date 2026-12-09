@@ -101,22 +101,45 @@ export class PointGT {
    * 点到最近 GT 点的距离。
    *
    * 🔴 `inside` 恒为 `false`（点云不封闭，内外不可判，见文件头）。
+   *
+   * @param {number} x @param {number} y @param {number} z
+   * @param {object} [opts]
+   * @param {number} [opts.maxSearch=1.0] 搜索半径上限（米）。超出直接返回 `Infinity`。
+   *
+   *   🔴 **这个上限是必需的，不是优化。** 没有它，一个"浮空点"（重建长出去的幽灵）
+   *   会让 `_nearest` 逐环外扩到包围盒对角线 —— 那是 O(环数³) 的格子扫描。
+   *   实测评估运动基线立体的 5 万点里只要有几百个浮空点，
+   *   **单次 `errStats` 就从秒级变成几分钟**（任务直接被 SIGTERM 掉，日志里什么都没有）。
+   *   而在精度评估里 >1 m 的距离本来就没有区分度（都算"错"）。
    */
-  distance(x, y, z) {
-    const best = this._nearest(x, y, z);
+  distance(x, y, z, opts = {}) {
+    const best = this._nearest(x, y, z, opts.maxSearch ?? 1.0);
     return { d: best, inside: false };
   }
 
   /** 最近点距离（米）。逐环外扩，剪枝条件是「环的最小可能距离 > 当前最优」。 */
-  _nearest(x, y, z) {
+  _nearest(x, y, z, maxSearch = 1.0) {
     const c = this.cell;
+    /**
+     * 🔴 **O(1) 包围盒粗筛，必须在扫格之前。**
+     *
+     * 只加"环数上限"是不够的：`maxSearch=1 m` / `cell=5 cm` ⇒ 21 环，
+     * 扫下来是 `(2·21+1)³ ≈ 8 万` 个格子。实测 2 万次远点查询要 **110 秒**
+     * （就是它把上一轮评估任务顶到 SIGTERM）。
+     * 而"点根本不在地图附近"这件事，一次比较就能判出来 —— 先做它，99% 的浮空点瞬间返回。
+     */
+    if (x < this.lo[0] - maxSearch || x > this.hi[0] + maxSearch
+      || y < this.lo[1] - maxSearch || y > this.hi[1] + maxSearch
+      || z < this.lo[2] - maxSearch || z > this.hi[2] + maxSearch) return Infinity;
+
     const cx = Math.floor(x / c), cy = Math.floor(y / c), cz = Math.floor(z / c);
     let best = Infinity;
-    // 环半径上限：包围盒对角线（超出去必然无点，返回 Infinity 更诚实）
-    const maxRing = Math.ceil(
+    // 环半径上限：包围盒对角线（超出去必然无点）+ **调用方给的搜索上限**
+    const ringCap = Math.ceil(
       Math.hypot(this.hi[0] - this.lo[0], this.hi[1] - this.lo[1], this.hi[2] - this.lo[2]) / c,
     ) + 2;
-    for (let r = 0; r <= maxRing; r++) {
+    const ringLimit = Math.min(ringCap, maxSearch > 0 ? Math.ceil(maxSearch / c) + 1 : ringCap);
+    for (let r = 0; r <= ringLimit; r++) {
       /**
        * 剪枝：第 r 环里任意点到 (x,y,z) 的距离下界。
        * 点在第 r 环 ⇒ 至少有一个轴向差 ≥ (r-1)·cell ⇒ 下界 (r-1)·cell。
@@ -141,9 +164,8 @@ export class PointGT {
           }
         }
       }
-      if (!found && r > Math.min(4, maxRing)) {
-        // 连空若干环 ⇒ 附近确实没点；但别提前退出（远处可能还有），靠 lower > best 收
-      }
+      // 剪枝全靠上面那句 `lower > best`；这里**不要再加"连续空环就退出"** ——
+      // 远处可能还有点，提前退出会漏掉更近的解（第一版写过一句空的 if，纯是逻辑垃圾）。
     }
     return best;
   }

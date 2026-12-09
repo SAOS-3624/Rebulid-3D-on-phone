@@ -26,7 +26,7 @@
 
 import { disparityToDepth } from './scene/sgm.js';
 import { sgmDense } from './sgm-extra.mjs';
-import { half, basisOf, yprOfBasis } from './scene/depth.js';
+import { half, basisOf, basisOfCam, yprOfBasis } from './scene/depth.js';
 import { rectifyPair } from './rectify.mjs';
 import { yawPitchOf } from './pose.mjs';
 
@@ -268,7 +268,10 @@ export function preparePair(scene, view, opts = {}) {
   if ((partner.offset ?? 1) === (refF.offset ?? 0)) throw new Error('两帧位置一样，不是立体对');
 
   // 横向位移（沿 ref 的 right）。正 = 搭档在右边，ref 就是左相机。
-  const { right } = basisOf(refF.yaw, refF.pitch);
+  // 🔴 用 `basisOfCam` 而不是 `basisOf(yaw,pitch)`：这是第 7 处漏掉 roll 的地方。
+  //    真实扫描帧带 30°+ 滚转，只读 yaw/pitch 会把"横向"判错（甚至判成纯前向 ⇒ 跳过立体对），
+  //    而运动基线立体正是靠这个 lateral 判断能不能用的。
+  const { right } = basisOfCam(refF);
   const dv = [partner.pos[0] - refF.pos[0], partner.pos[1] - refF.pos[1],
     partner.pos[2] - refF.pos[2]];
   const lateral = right[0] * dv[0] + right[1] * dv[1] + right[2] * dv[2];
