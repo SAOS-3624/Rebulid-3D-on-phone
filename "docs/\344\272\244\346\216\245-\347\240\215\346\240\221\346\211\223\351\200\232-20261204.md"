@@ -1,0 +1,185 @@
+# 交接：砍树通了（动作链路第二阶段）—— 2026-12-04
+
+> 上一篇：`交接-动作链路与砍树-20261204.md`（它说"卡在 mod 的短按上"，这一篇是把那件事做完）。
+>
+> **一句话结论**：`mcctp` 补上了 `attack {state:'start'|'stop'}`，`digThrough` 从"每 300 ms 松一次手"
+> 改成"一直按住"，新增 `chop`。**真机 probe 4/4 全绿；模型自己砍掉 2 格、背包拿到 2 个木头。**
+> 顺带修掉一个更隐蔽的坑：`--allow destroyBlocks` 从来没传导到动作目录，
+> 所以 `digThrough`/`chop` 对模型**一直是不可见的**（模型想选、选了被判 `not_visible`）。
+
+---
+
+## 1. 现在的状态
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| 挖穿方块（木/土/石） | ✅ | `probe-skills --only dig`：4 格原木 1.6 s 挖穿 |
+| 挖不动会停手 | ✅ | `--only bedrock`：3.1 s 停（`no-effect`），不是死挖 8 s |
+| 撞墙停住 | ✅ | `--only walk`：位移 3.20 m，`blocked=true` |
+| **砍整棵树** | ✅ | `--only chop`：**4/4 格全掉，背包 4 个木头，17.4 s** |
+| **模型自己去砍** | ✅ | 端到端：模型选 `chop` → 砍掉 2 格 → 背包 2 个木头（约 20 s） |
+| 走远 / 撞墙换向 | ✅ | 上一篇已通 |
+
+`node tools/probe-skills.mjs` → **4/4 通过**。单测 **452 全绿**（原 443）。
+
+---
+
+## 2. 改了什么（按依赖顺序）
+
+### 2.1 mod：`tools/mcctp-patch/`（新增）
+
+**问题**：上游 1.2.0 的 `AttackHandler` 只有一句 `KeyReleaseScheduler.pressPulse(attackKey, 3)`
+（按下 3 tick 就松）。MC 的规则是**一松左键就 `cancelBlockBreaking()`、进度清零**，
+所以 60 ms / 10 ms 补脉冲都没用 —— 进度永远停在 10%。
+
+**做法**：上游源码不在本地，重建 Fabric Loom 要下 MC jar + mappings + gradle（GitHub 还不通）。
+但 mod 的 class 已经是 **intermediary 命名**（`class_310` / `field_1886`），
+所以只要给 javac 几个**同名空壳类**（`stubs/`，只声明用到的字段），就能编出字节码兼容的
+`AttackHandler.class` 直接盖进原 jar。运行时真实类由 Fabric 提供，桩类**永远不进 jar**。
+
+```
+node tools/mcctp-patch/build.mjs      # → vendor/mcctp-1.2.0-dsh.jar（自带 5 条自检）
+```
+
+补丁后的语义（**向后兼容**）：
+
+| 参数 | 行为 |
+|---|---|
+| `{state:'start'}` | `setPressed(true)`，**不安排松手** ⇒ 进度一路累到挖穿 |
+| `{state:'stop'}` | `setPressed(false)` |
+| **不带 `state`** | 原样 `pressPulse(key,3)` —— 打怪的短按语义一点没动 |
+
+自检项（缺一条就 exit 1）：引到 `field_1886` / 有 `setPressed` / **保留 `pressPulse`** /
+`major version 65` / **没有桩类泄漏**。
+
+> 🔴 `build.mjs` 里踩过一个坑：`jar` 的 `-C` 只在 create/update 下有效，`--extract` 不认，
+> 会**默默解到当前目录**。所以抽 `fabric.mod.json` 时要用 `cwd`，不能用 `-C`。
+
+### 2.2 驱动：`dig` 改成真的按住 + 新增 `digHold`
+
+`src/drivers/mcctp/index.js`
+
+- `dig`：`attack start → sleepCancellable → attack stop`（**finally 里松手**）
+- 新增原语 `digHold({on})`：非阻塞置状态，给 skills 用
+- **`releaseAll()` 加了 `attack stop`** —— 漏了这一句，被取消时会永远举着镐，走到哪挖到哪
+
+### 2.3 skills：`digThrough` 重写 + 新增 `chop`
+
+`src/actions/skills.js`
+
+- `digThrough`：`digHold on → 每 chunkMs 抓帧比对 → digHold off`。
+  旧实现每 300 ms 调一次 `dig`（= 松一次手），**在数学上永远挖不穿任何硬度 >0.3 的方块**。
+- `chop({blocks=4, pitchStep=17})`：**调用前要已对准树的最下面一格**，之后
+  逐格"挖穿 → 抬头 17° → 再挖"，最后用 `walkUntilBlocked` 走过去捡。
+  抬头靠的是几何常数（3 m 处一格 ≈ `atan(1/3)` ≈ 18°），**不需要任何感知**。
+
+### 2.4 🔴 目录：`--allow destroyBlocks` 从来没传导（最隐蔽的一条）
+
+`apps/mc-now/main.mjs` 里 `createCatalog({ capabilities })` **没传 `allowRisks`**，
+于是用默认的 `['read','move','build']` —— `risk:'destroy'` 的动作**永远不可见**。
+后果不是"报错"，而是：模型在提示词里读到 `chop`、照着想、然后被 `validate` 判 `not_visible`，
+降级成说一句"正前有东西"。真机日志：
+
+```
+🧠 scripted（bad_decision:not_visible:chop｜原文「{"see":"...准星正对着树干...","action":"chop"」）
+```
+
+修法：`destroyBlocks === true` ⇒ `allowRisks` 加上 `'destroy'`。目录管"给不给模型看"，
+safety 管"真按下去时拦不拦" —— **两道闸都得开**。
+
+### 2.5 提示词 + 目录
+
+- `actions/minecraft.json` 加 `chop`（risk=destroy，1~8 格，pitchStep 8~30）
+- `src/brain/prompt.js` 重写砍树段：`chop` 优先、失败要 `turn ±12` 修正、
+  **同一朝向不许连着 chop 两次**
+- `apps/mc-now/main.mjs` 的 `--allow` 映射（见 2.4）
+
+---
+
+## 3. 真机数字（2026-12-04 15:00 左右，同一台机器）
+
+```
+digThrough 挖原木   stopped=broke  1.6s  准星变化 67.3%  方块→空气
+digThrough 挖基岩   stopped=no-effect  3.1s（挖不动就 <4s 停）
+walkUntilBlocked     blocked=true  3.20 m  1.7s
+chop 砍树 4 格       4/4 格全掉  背包 4 个木头  17.4s  每格都 broke
+```
+
+端到端（`--brain llm --brain-model deepseek-flash`，一棵 5 格树，AI 站 2.5 m 外）：
+
+```
+👁 现在画面里正前方是一棵大树干，准星基本对着树干，周围是开阔平地
+🧠 llm → chop {"blocks":4,"pitchStep":17}
+（4 轮挖掘，最后一轮 58.0% 判 broke，然后 walk 走过去）
+真值：y=101/y=102 变空气，背包 Found 2 matching item(s) on player ai
+```
+
+---
+
+## 4. 这一轮踩到的坑（都写进代码注释了）
+
+| 坑 | 现象 | 对策 |
+|---|---|---|
+| **`brokeFrac` 0.35 是"挖到一半"的样子** | 0.25s 变化 22.7%、0.50s 67.2%（已破）。0.35 会在 0.4s 误判"挖穿"→ 提前松手 → 进度清零 → 原木永远差最后 5% | 阈值抬到 **0.55** |
+| **持续按住时挥手幅度比脉冲模式大** | 对着基岩的单帧序列 `6.9 8.8 11.9 **33.5** 2.3 5.5 …`，用 `max` 判 ⇒ 33.5% > 12% ⇒ 一直当成"在挖" ⇒ 死挖到超时 | 用**最近 5 帧中位数**判"有没有效果" |
+| **`noEffectMs` 2200 会掐掉慢的格子** | 砍树第 4 格（仰角 27° 斜着挖）要 2.3 s 才到 27%，2.2 s 时中位数刚好 9% → 只砍下 3/4 | 抬到 **3000**；基岩仍是 3.1 s 停，没被拖慢 |
+| **模型估不准距离** | 它在 5.7 m 外 chop，`see` 里写"距离约 3 米"。交互距离只有 **4.5 m** ⇒ 怎么 turn 都挖不动 | `chop` 第一格 `no-effect` 时**自动往前走 1.2 s 再试一次**（`approach`） |
+| **模型会对着同一个朝向连砍 5 次** | 它自己在 `see` 里写"准星偏在树干右侧"，但下一步还是 chop | 提示词写死：失败 ⇒ `turn ±12`，同朝向不许连砍两次 |
+| `jar --extract -C` 静默失败 | `fabric.mod.json` 读不到 | 用 `cwd`，见 §2.1 |
+| 反引号写进模板字符串 | `SYSTEM` 里写 `` `chop` `` ⇒ `SyntaxError`，整个 brain 起不来 | 统一用 `\chop\` 那种转义风格 |
+
+---
+
+## 5. 怎么跑（能直接复制的命令）
+
+```bash
+# ① 改了 mod 源码之后重建补丁（自带自检）
+node tools/mcctp-patch/build.mjs
+
+# ② 起环境（两个窗口）
+cd /d/Minecraft/server && java -jar server.jar nogui
+cd /d/deepseek/3-Life/dsh-play-now && node tools/launch-ai.mjs --mc auto --no-subtitles
+#    ↑ 现在会从 vendor/ 铺补丁版 mcctp（并删掉 mods 里的旧 jar），日志里应看到 mcctp 1.2.0-dsh
+
+# ③ 验闭环动作（不接模型，四项真值验收）
+node tools/probe-skills.mjs
+node tools/probe-skills.mjs --only chop
+
+# ④ 让模型自己玩（**挖东西必须给 destroyBlocks**，否则 dig/digThrough/chop 对模型不可见）
+node apps/mc-now/main.mjs --ai --watch --brain llm --brain-model deepseek-flash \
+     --actions --live --allow injectInput,destroyBlocks --driver mcctp --idle-wake 4
+
+# ⑤ 单测
+node --test --test-timeout=120000 test/*.mjs
+```
+
+---
+
+## 6. 下一篇该做什么（按性价比）
+
+```
+1. 对准（当前最大瓶颈，且不需要深度）
+   模型看得见"准星偏在树干右边"，但它算不出该转几度，也不知道走了多远。
+   - 便宜：chop 第一格 no-effect 时做一次 yaw 扫描（左 12° / 右 24° / 回正），
+     扫到能挖就继续 —— 模型只要"大致对着"就行。
+   - 贵但根治：把 `scan`（VFH 扇区）接进 skills，给"前方 3 m 有竖直柱状物"这类结论。
+
+2. 距离感（同一个病根）
+   模型说"3 米"实际 5.7 米。§4 的 `approach` 只是止疼药。
+   真解在 space3d 那条线（双目测距已经能用：3/5/8 m 误差 −7/−3.4/−1.9%）。
+
+3. 捡东西 + 合成
+   现在 `chop` 末尾会走过去（1.5 m 自动吸附），但**没有"捡"这个动作**，
+   也没有背包/工作台。做木镐需要：`planks`(1 原木→4) + `stick` + `crafting_table`。
+
+4. `scan` 接进 skills（原计划第 3 项）
+   2.4 s/次（三档低头），只能降频用：每 10~30 米 / 换地形时扫一次。
+```
+
+---
+
+## 7. 一句话
+
+> **"挖不动"从来不是提示词的问题 —— 是 `attack` 只能短按，而 MC 一松手就把进度清零。**
+> 补丁给了"按住"，`digThrough` 改成真按住，`chop` 就有了地基；
+> 剩下的是**对准**和**距离**，那是感知层的事，不是动作层的。

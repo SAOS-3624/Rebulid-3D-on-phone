@@ -1,0 +1,218 @@
+# 交接：先把「看它到底在干什么」这件事做好 —— 2026-12-04
+
+> 上一份：`方案-视野内真值-20261204.md`（读 region + 视锥 + 遮挡，只给视野内的方块）。
+>
+> **一句话结论**：砍树/挖矿那几轮之所以调不动，**不是模型笨，是我在拿模型自己的话当观测**。
+> 它说"正前方一棵橡树，3.6 米"，日志就信了，而真相是它**站在 8 米外对着树干按左键**
+> （超过 4.5 m 交互距离，一格也挖不动）。现在有了 `tools/ai-state.mjs`：
+> 位置/朝向/准星距离/背包/血量/卡住检测一次全拿到，**不经过模型**。
+
+---
+
+## 1. 这次到底错在哪（先认清问题，不然下一个会话还会照样错）
+
+我调试时的全部依据是这三行：
+
+```
+👁 正前方一棵橡树，距离约3.6米
+🧠 llm → chop
+· 挖 0.0%  · 挖 0.0%  · 挖 0.0%
+```
+
+- 第一行是**模型自己说的**（它会看错、会编）；
+- 第二行是它选的**动作名**；
+- 第三行是"画面变化"，只告诉你"没变化"，**不告诉你为什么**。
+
+三条加起来仍然回答不了「它现在对准了什么、距离多少、够不够得着、是不是卡住了」。
+于是人被日志骗，模型被自己骗，来回几十轮。
+
+**必须有一条不经过模型的观测口。**
+
+---
+
+## 2. 现在能拿到什么：`tools/ai-state.mjs`
+
+```bash
+node tools/ai-state.mjs                 # 一次快照
+node tools/ai-state.mjs --watch 700     # 每 700ms 一行（时间线）
+node tools/ai-state.mjs --raw           # 附带完整 NBT（背包/状态效果/abilities…）
+node tools/ai-state.mjs --json          # 机器可读，给自动判据用
+```
+
+实测输出（一次就说明了问题）：
+
+```
+pos(0.5,100,2.5)  yaw 0° pitch 0°  手:空  准星:8m（够不着）  附近有实体
+```
+
+时间线（`--watch`）能抓"卡住"：
+
+```
+15:23:19  pos(0.5,100,2.5) yaw 0° … 准星:8m（够不着） Δ0m/0°
+15:23:21  … Δ0m/0°  ⚠️ 卡住 2 拍
+15:23:22  … Δ0m/0°  ⚠️ 卡住 3 拍
+          ⚠️⚠️ 连续 3 拍没动没转 —— 撞墙/卡死/发呆
+```
+
+### 数据清单（都在这一个文件里，别再零散地猜）
+
+| 项 | 怎么读 | 为什么重要 |
+|---|---|---|
+| 位置 / 朝向 | `data get entity ai Pos / Rotation` | yaw 0=+z，pitch 正=低头 |
+| 血量 / 饥饿 | `Health` / `foodLevel` | |
+| 手持 | `SelectedItem` | 空手挖木头慢 4 倍 |
+| **准星最近方块距离** | `... positioned ^ ^ ^d if block ~ ~ ~ air`，逐档试 | **最关键**：>4.5 m 就是"看得见挖不着" |
+| 视野内真值 | `region` + `space3d/mc/visible.mjs` | 眼睛能看见什么（不含墙后） |
+| 最近实体 | `@e[distance=..16,limit=3]` | 有没有怪 |
+| **位移 / 转向 / 卡住** | 和上一次快照比 | 连续几拍 Δ≈0 ⇒ 撞墙/卡死/发呆 |
+| 完整 NBT | `--raw` | 字段不确定时来看这个（背包、状态效果全在里面） |
+
+---
+
+## 3. 这一轮排查出来的三件事（都有实测）
+
+### 3.1 「挖 0.0%」的真相：准星 8 m，够不着
+
+AI 在 `(0.5, 100, 2.5)` 朝 +z，树在 `z=10` —— **距离 8 m**。
+`chop` 是"对着准星按住左键"，MC 的交互距离只有 **4.5 m**，所以一格都挖不动。
+模型自己在 `see` 里写"距离约 3.6 米"——它没有深度，永远估不准。
+
+**这一条用 `ai-state` 一眼就能看出来**（`准星:8m（够不着）`），而当时我看了十几分钟日志没看出来。
+
+### 3.2 `execute if block` 的判据是**正向**的（和记忆里的经验相反）
+
+```
+if block ~ ~ ~ oak_log      → Test passed      ← 条件成立才回这个
+if block ~ ~ ~ air          → (空串)           ← 条件不成立 = 空，不是 "Test failed"
+... run execute if block …  → (空串)           ← 带 run 一律空，别用
+```
+
+我按"失败回 `Test failed`"写的判据，结果**永远认为准星指着空气**。
+`probe-skills.mjs` 里那条老注释在 1.21.11 上不准了，两处都要留意。
+
+> **2026-12-04 晚修正（真机重验，证据见 `测试链路-一条命令跑完-20261204.md` §9）**：
+> 上面那句只对**带 `run`** 的写法成立。不带 `run` 时服务端回的是 `Test passed` / **`Test failed`**，
+> 并不是空串。所以别靠"失败长什么样"来判 —— 只认唯一的肯定回答 `Test passed`
+> （实现见 `src/observe/state.mjs::testPassed`，全项目一份，有单测钉住）。
+
+⚠️ 顺带：**`^ ^ ^d` 的方向来自执行实体的朝向**，用盔甲架当探针验证过
+（`positioned ^ ^ ^8` → `(0.5, 101.62, 10.5)`，正是树干）。
+
+### 3.3 模型**不会对准**，所以把 `chop` 从目录里摘掉
+
+真机日志：`turn 90 → turn 35 → turn 12`，转三次还是偏，最后对着**石砖墙** chop。
+
+现在：
+- `chop`（要求"你已经对准"）**从 `actions/minecraft.json` 里删了** —— 模型选不到，减少错误选项；
+  技能本身还在（`chopNearest` 内部用它）。
+- 新增 **`chopNearest`**：`space3d/mc/visible.mjs` 给出目标的**方位和距离** →
+  `turn` 到那个方位 → 距离 >3.5 m 就走过去 → 再问一次方位修正 → `chop`。
+  **对准是几何问题，交给代码。**
+
+> 这一条**还没实测通过**（见 §6.1），是下一个会话的第一个任务。
+
+---
+
+## 4. `--visible` 已经接进 `play-now`
+
+```bash
+node apps/mc-now/main.mjs --ai --watch --brain llm --brain-model deepseek-flash \
+     --actions --live --allow injectInput,destroyBlocks --driver mcctp \
+     --visible --rcon-pass dsh-play-now-2026
+```
+
+链路：`runner.enrich`（决策前钩子）→ `createVisibleProbe().query()` → 并进 `rec.visible`
+→ `prompt.js` 渲染成一行「眼睛看见（只包括视野内的，看不到的地方你不知道）：…」
+
+几个工程细节（都在 `src/perceive/visible-probe.mjs` 的注释里）：
+
+- **region 不是实时的**：MC 只在区块卸载 / `save-all` 时写盘。所以定期 `save-all`（异步那种），
+  缓存按"玩家挪 ≥8 m 或超过 15 s"过期。
+- **读盘 0.2~0.8 s**，不能每轮都读 —— 靠缓存。
+- **读不到绝不返回空清单**：`{ok:false, reason}` 会让 prompt 写"读不到"，而不是"前面什么都没有"。
+
+---
+
+## 5. 改了哪些文件
+
+| 文件 | 改动 |
+|---|---|
+| `tools/ai-state.mjs` | **新增**（本文档的主角） |
+| `space3d/mc/visible.mjs` | **新增**：视锥 + 射线遮挡 + 聚类（上一份方案） |
+| `test/visible.test.mjs` | **新增** 10 条纪律测试（"墙后看不见"钉死） |
+| `src/perceive/visible-probe.mjs` | **新增**：region 缓存 + 定期 save + 失败语义 |
+| `src/actions/skills.js` | 新增 `chopNearest`（对准→走近→chop）；`createSkills` 加 `queryVisible` |
+| `src/actions/runner.js` | 新增 `enrich` 钩子（决策前补感知） |
+| `src/brain/prompt.js` | 渲染「眼睛看见」；砍树段改成优先 `chopNearest` |
+| `actions/minecraft.json` | **删掉 `chop`**、新增 `chopNearest` |
+| `apps/mc-now/main.mjs` / `src/cli.js` | `--visible / --visible-region / --rcon-port / --rcon-pass` |
+
+单测 **463 全绿**。
+
+---
+
+## 6. 下一个会话要做的
+
+### 6.1 先把 `chopNearest` 跑通（最高优先）
+
+没验完的原因：客户端窗口被最小化过一次，`grabFrame` 就再也抓不到画面（`--ai` 直接退出）。
+重启客户端之后**没来得及再跑一轮**。
+
+```bash
+cd /d/Minecraft/server && java -jar server.jar nogui
+cd /d/deepseek/3-Life/dsh-play-now && node tools/launch-ai.mjs --mc 127.0.0.1:25565 --no-subtitles
+# 摆场景：树在 z=10，AI 在 (0.5,100,2)
+node tools/ai-state.mjs            # 先确认「准星:8m（够不着）」
+node apps/mc-now/main.mjs --ai --watch --brain llm --brain-model deepseek-flash \
+     --actions --live --allow injectInput,destroyBlocks --driver mcctp --visible --rcon-pass dsh-play-now-2026
+```
+
+验收：`actions.jsonl` 里出现 `chopNearest` 且 `broke >= 1`；`ai-state` 看到位置从 z=2 挪到 z≈7。
+
+### 6.2 把观测接进 play-now 的日志（让日志自己会说话）
+
+现在 `ai-state` 是**单独一个进程**。应该是：`play-now` 每轮决策前顺手采一条快照，
+写进 `out/state.jsonl`，和 `events.jsonl` / `actions.jsonl` 用同一个 `seq` 串起来。
+
+### 6.3 自动判据（把"我觉得它卡住了"变成 FAIL）
+
+建议 `tools/probe-play.mjs`：
+
+```
+摆场景 → 跑 N 秒 → 读三份日志 → 判 PASS/FAIL
+判据举例：
+  · 60 s 内 chopped >= 1（读 ai-state 的位置/背包）
+  · 全程 stuck 拍数 < 20%
+  · 没有出现「准星:Xm（够不着）」还连续 chop 的情况  ← 这条能自动抓出这次那个 bug
+```
+
+### 6.4 失败归因（一句话说清"它为什么没干成"）
+
+失败时打印归因，而不是扔一堆日志：
+
+| 归因 | 判据 |
+|---|---|
+| 没目标 | `visible` 里没有目标类 |
+| 太远 | `aim > 4.5` 但目标在视野里 |
+| 没对准 | `aim > 4.5` 且视野里有目标，且 `|目标yaw| > 10` |
+| 卡住 | `stuck >= 3` |
+| 动作失败 | `actions.jsonl` 里 `ok=false` |
+
+### 6.5 顺手能做的
+
+- `ai-state --watch` 的**卡住提示**现在只打印，应该同时写进 `out/state.jsonl`（事后能查）
+- 加"背包物品数"（`Inventory` 里有几格 oak_log）——"砍到了没"最直接的证据
+- `--visible` 的 region 缓存现在每次重读整片区域；可以做增量（只重读玩家跨过的那个 chunk）
+
+---
+
+## 7. 踩坑清单（这次新加的）
+
+| 坑 | 现象 | 对策 |
+|---|---|---|
+| **拿模型的话当观测** | 它说"3.6 米"，实际 8 米，日志全信 | 用 `ai-state.mjs`，不经过模型 |
+| `execute if block` 判据方向 | 按"失败回 Test failed"写 ⇒ 永远认为准星是空气 | **正向判 `Test passed`**；`run` 形式一律空串 |
+| 只报"挖 0.0%" | 不知道是没对准、太远、还是没按下去 | 报**准星最近方块距离** + 是否 ≤4.5 |
+| 模型会对着墙 chop | `turn` 三次还是偏，最后对着石砖墙按左键 | `chop` 从目录摘掉，只给 `chopNearest` |
+| 客户端窗口被最小化 | `0×0` 不渲染 ⇒ `grabFrame` 全失败 ⇒ `--ai` 直接退出 | 重启客户端；长跑前别去动那个窗口 |
+| 场景被上一次测试改坏 | 树被砍掉/位置被 tp 走 | 每次测试前用脚本重建场景 + `save-all flush` |

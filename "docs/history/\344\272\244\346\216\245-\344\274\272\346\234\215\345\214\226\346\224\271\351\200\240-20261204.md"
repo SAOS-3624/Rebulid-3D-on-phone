@@ -1,0 +1,335 @@
+> ✅ **这份计划里的 M0 / M1 / M2 / M3 已于 2026-12-04 下午落地**（代码 + 228 条单测全绿），
+> 执行结果见 `交接-伺服化落地-M0到M3-20261204.md`。**M4 的 whiff 门控 / M5 / M6 未做**，
+> 且真服 A/B 还没跑。本文保留作为设计依据（判据、纪律、坑都在这里）。
+
+# 交接：把打怪改成「内环伺服 + 外环监管」
+
+> 2026-12-04 上午。设计思路在 `架构-内环伺服与外环监管-20261204.md`（先读它，5 分钟）。
+> 这篇只讲**动手怎么做**：改哪些文件、怎么验、坑在哪、怎么回滚。
+> 当前基线：`--dist 8 --max 25 --model mobs-v2b` → **PASS 9/12、打死 11/12、掉血 0/12、用时中位 15.2 s**。
+>
+> **阅读顺序**：架构文档 §1~§2（为什么/模式）→ §4（现状盘点 + 目标分层）→ 本文 §2（M0 架构梳理）
+> → 本文 §3 起（M1~M6）。
+> **§2 的 M0 是「架构梳理」这件事本身**，有 5 条完成判据；M1~M6 是在梳理好的骨架上填空。
+
+---
+
+## 0. 30 秒版
+
+```
+病根：一轮 0.9 s 里没有一步在"思考"，全是"等画面静(220ms) + 阻塞动作 + 匀速转向(150°/s) + RCON 打日志"
+而"等画面静"是**差分时代的约束**，模型上线后已经不成立 ⇒ 现在是纯粹的浪费
+
+做法：内环 25~30 Hz 只算"误差→修正量"，外环事件驱动只判"该不该做"
+顺序：M0 架构梳理（骨架 + 拆文件 + 拆 perceive + 统一实验入口，有 5 条完成判据）
+      → M1 拆文件 → M2 驱动加原语 → M3 走+转进内环 → M4 挥击节拍 → M5 监管通道 → M6 跑酷也切过来
+红线：内环只吃 AgentState、只吐 Command，不读 RCON、不 await 感知
+```
+
+---
+
+## 1. 前置（环境，缺一个都跑不了）
+
+```bash
+# 1) MC 服务端（java21 专用）
+cd /d/Minecraft/server && "C:/Users/10437/AppData/Roaming/.hmcl/java/windows-x86_64/mojang-java-runtime-delta/bin/java.exe" -Xms2G -Xmx4G -jar server.jar nogui
+# 2) AI 客户端（窗口不能被最小化）
+cd /d/deepseek/3-Life/dsh-play-now && node tools/launch-ai.mjs --mc auto --no-subtitles
+# python（有 torch/onnxruntime 的那个）
+PY="D:/asr-local/.venv/Scripts/python.exe"
+```
+
+模型：`space3d/runs/mobs/mobs-v2b/weights/best.onnx`（+ 同目录的 `names.json`，71 类）。
+
+---
+
+## 2. M0 架构梳理（**先做这个**；M1 是它的第二步）
+
+> 目的：**在动任何逻辑之前，先把"文件该长什么样"定下来**，否则 M3 插进去之后又是一锅粥。
+> 这件事不是可选项：现在 `vision-combat.mjs` 1699 行、状态散在 8 个 module-level `let` 里，
+> 内环一旦跑起来，没人能说清"这一帧的判定用了哪份状态"——出了问题只能靠猜。
+>
+> 参考 `架构-内环伺服与外环监管-20261204.md` §4（现状盘点 + 目标分层 §4.3）。
+
+### M0.1 先立骨架（只建目录 + 接口 stub，**一行逻辑都不搬**）
+
+```
+space3d/mc/perceive/
+  diff.mjs        ← 从 detect-live 抽：两帧差分 → 团块 → 方位（要求相机静止）
+  range.mjs       ← 从 detect-live 抽：双目横移测距（天生多帧，只能降频）
+  mobs.mjs        ← detect-mob 的门面：一帧 → mobs[]（已经是单帧，最好改）
+space3d/mc/agent-state.mjs   stub（M3 填）
+space3d/mc/servo.mjs         stub（M3 填）
+space3d/mc/safety.mjs        stub（硬闸，M3 一起填）
+space3d/mc/supervisor.mjs    stub（M5 填）
+space3d/mc/arena.mjs         场地搭建（M1 搬）
+space3d/tools/probes/        4 个探针（M1 搬）
+space3d/tools/harness/
+  run.mjs         ← 统一"跑一次实验"（建场 → 跑 → 存 out/<exp>/<tag>-<k>.json）
+  summary.mjs     ← 统一"多组汇总 + 判定"（现在 batch-summary 只认打怪）
+```
+
+**这一步的规矩**：新建文件里**只写接口和注释**，`throw new Error('未实现')` 都行；
+`vision-combat.mjs` 一个字节都不改，照样能跑。目的是让后面几轮"往里填"，而不是"到处找地方塞"。
+
+### M0.2 拆 `vision-combat.mjs`（= 下一节 §3 的 M1，纯搬家）
+
+### M0.3 拆 `detect-live.mjs`（506 行里揉了三件时间尺度完全不同的事）
+
+| 里面有什么 | 时间尺度 | 拆到哪 |
+|---|---|---|
+| 两帧差分 → 团块 → 方位 | **要求相机静止** | `perceive/diff.mjs` |
+| 双目横移测距（视差） | **要动才能测** | `perceive/range.mjs` |
+| 低头补扫 + 扇区扫描（VFH） | **要转头** | `perceive/scan.mjs`（`mc/scan.mjs` 已有算法，只搬调用） |
+
+揉在一个函数里的直接后果就是"0.9 s 一轮"：为了同时满足三个时间尺度，只能每轮把三件事全做一遍。
+拆开之后：内环只调 `diff`（而且只在静止时调）、`range` 降到 5 Hz、`scan` 降到 5 Hz。
+
+### M0.4 统一实验入口（`tools/harness/`）
+
+现在 30+ 个 `tools/probe-*.mjs` 各写各的 CLI、各存各的 json；`batch-run/batch-summary` 只覆盖打怪。
+统一成两件套：
+
+```bash
+node space3d/tools/harness/run.mjs --exp combat --tag v2e --n 12 -- --dist 8 --max 25 --model …
+node space3d/tools/harness/summary.mjs combat --tags v2e,v3a     # 两组并排比
+```
+
+`run.mjs` 负责：建场（调 `mc/arena.mjs`）→ 跑 K 次 → 每次落盘 → 末尾自汇总；
+`summary.mjs` 负责：按 exp + tag 分组，出指标表和判定（PASS/正确性/用时/周期）。
+
+### M0 完成判据（5 条，缺一条就不算"梳理完"）
+
+```
+1. vision-combat.mjs < 400 行（现在 1699）
+2. 4 个探针各自能独立跑，参数与原来一致（旧命令仍可用，或明确写"已改用 probes/xxx"）
+3. detect-live.mjs 里不再同时出现 diff / stereo / scan（各自一个文件，剩下的是编排）
+4. mc/ 下不再有"只为跑一次实验"而存在的代码（那些都归 tools/）
+5. node --test space3d/test 22 个全绿；同一配置连跑 3 次，report.json 字段集合逐字段一致
+```
+
+### 三条纪律（这一步最容易翻车的地方）
+
+- **纯搬家**：M0 期间**一个问题都不修**（哪怕看见 bug），只记 TODO。
+  搬家 + 修 bug 混在一起，出问题分不清是谁的责任。
+- **一次只动一个文件族**：arena → probes → perceive → harness。每动一族，跑一遍单测 + 3 次实跑。
+- **`report.json` 是合同**：字段名 / 单位 / 含义都不许变。`batch-summary` 和新的 harness 都靠它，
+  和凌晨那 12 次的 `batch-v2e-*.json` 也要能并排比。
+
+### 回滚
+
+每一步都是"新增文件"或"整段搬走"，`git checkout <file>` 即可回到可跑状态；
+搬家期间不要动 `package.json` / 测试配置。
+
+---
+
+## 3. M1 拆文件（= M0.2，**不改任何行为**，纯搬家）
+
+`space3d/tools/vision-combat.mjs`（1699 行）现在同时是：场地搭建、4 个探针、闭环主流程、驱动适配、报表。
+
+| 搬到哪 | 搬什么 | 备注 |
+|---|---|---|
+| `space3d/mc/arena.mjs` | §0 建台子/清场/障碍/召唤/装备（第 130~237 行那一段） | 导出 `buildArena({rc, user, opts})`、`spawnMob(...)`，`--no-setup` 走 `{skip:true}` |
+| `space3d/tools/probes/range-probe.mjs` | `--range-probe`（双目测距探针） | 自带 main，`node probes/range-probe.mjs …` |
+| `space3d/tools/probes/mob-probe.mjs` | `--mob-probe`（认怪测距探针） | 同上 |
+| `space3d/tools/probes/focus-probe.mjs` | `--focus-probe`（静止差分/走完多久静） | 同上 |
+| `space3d/tools/probes/nav-probe.mjs` | `--probe-steps`（导航探针） | 同上 |
+| `vision-combat.mjs` | 只留：解析参数 → buildArena → 跑一次 → 结算 → 写 `report.json` | 目标 **<400 行** |
+
+**验收**：同一配置连跑 3 次，`report.json` 的字段集合与现在一致、PASS 结果一致（时间允许抖动）。
+`node --test space3d/test` 22 个单测全绿。
+**回滚**：这一步只加文件不改逻辑，出错直接 `git checkout` 那一个文件即可。
+
+---
+
+## 4. M2 驱动加 4 个非阻塞原语
+
+🟢 **关键发现**：底层协议**已经支持**状态式控制（`send('move',{direction,state:'start'|'stop'})`、
+`send('attack')`、`send('look',{yaw,pitch,relative})`、`send('sprint')`、`send('sneak')`、`send('jump')`）。
+阻塞是**驱动包出来的**，所以这一步**不用改 mod、不用动协议**，只是多包一层。
+
+在 `src/drivers/mcctp/index.js` 的 `ACTIONS` 里加：
+
+```js
+// 1) 按住/松开（不等）
+async moveHold(args) {                       // {dir:'forward'|'back'|'left'|'right', on:true|false}
+  send('move', { direction: args.dir, state: args.on ? 'start' : 'stop' });
+  return { ok: true };
+},
+// 2) 挥一刀（不 sleep，冷却由外层计时器管）
+async attackPulse() { send('attack'); return { ok: true }; },
+// 3) 小角度快修（相对，内部不发平滑动画）
+async aim(args) {                            // {dyaw, dpitch}
+  send('look', { yaw: Number(args.dyaw) || 0, pitch: Number(args.dpitch) || 0, relative: true });
+  return { ok: true };
+},
+// 4) 绝对朝向（对准用；relative:false）
+async face(args) { send('look', { yaw: args.yaw, pitch: args.pitch ?? 0, relative: false }); return { ok: true }; },
+```
+
+同时把它们加进 `SUPPORTED_ACTIONS`。
+
+**坑**：
+- `attackPulse` 必须**不 sleep** —— 现在 `attack` 里那 650 ms 是给"离散模式"用的，别改它（A/B 要用）。
+- `aim` 每帧发会让视角抖（协议包本身有加速度？实测 20 Hz 小角度是稳的，但要**死区**）。
+- 所有新动作都要 `releaseAll()` 可达（`stop` 时能松手）。
+
+**验收**（不连服，用 `mc/fake.mjs` 那套）：单测里断言 `moveHold(on:true)` 只发 1 个包且 <5 ms 返回；
+`attackPulse()` 不阻塞；`stop()` 之后所有方向都 stop。
+
+---
+
+## 5. M3 AgentState + servo（先只接管"走 + 转"）
+
+新文件：
+
+```js
+// space3d/mc/agent-state.mjs
+export function createState() {
+  return {
+    update(obs, nowMs) { /* 滤波 + 外推 → this.last */ },
+    get() { /* {t, target:null|{brg,range,hPx,conf,cls,vBrg,vRange,age}, ground, self} */ },
+    reset() {},
+  };
+}
+// space3d/mc/servo.mjs
+export function createServo(cfg) {
+  return { step(state, nowMs) { /* → Command */ } };
+}
+// Command = { turnDeg, move: -1|0|1, sprint, attack, pitch }
+```
+
+**滤波**（照抄下面这套，别自己发明）：
+```
+brg  : 一阶低通 α=0.35；死区 1.5°（|err| < 1.5° ⇒ turnDeg = 0）
+range: 一阶低通 α=0.3；只用于判断"进没进 3 m"
+速度 : 用最近 3 帧做线性外推（补偿 40 ms 的感知延迟），外推超过 0.3 m 就不再外推
+```
+
+**servo 的规则**（第一版就这几条，够用）：
+```
+if (!target)                      → 不动作（交给外环）
+if (target.age > 600ms)           → 当没有目标（别拿过期数据走）
+turnDeg = clamp(err, -6, +6)      // 每帧最多 6°（20 Hz × 6° = 120°/s，比驱动 150°/s 略慢，稳）
+move    = range > 3.0 ? +1 : 0    // 3 m 内不再前压（HIT_RANGE 2.5 + 0.5 余量）
+sprint  = range > 7
+attack  = range <= 2.6 && abs(err) < 12 && now >= nextAttackAt   // 且 nextAttackAt = now + 650
+```
+
+**接线方式（关键，别偷懒）**：
+```js
+// vision-combat.mjs 里加 --servo
+const loop = setInterval-ish(async () => {          // 用 performance.now() 累积补偿，别用 setInterval 叠加
+  const f = await grab();                           // 25~40 ms
+  const r = MOBDET.detect(f);                       // 每帧或隔帧
+  state.update(toObs(r), now);
+  const cmd = safety.check(state.get(), servo.step(state.get(), now));
+  apply(cmd);                                       // moveHold/aim/attackPulse，全是非阻塞
+}, 0);
+```
+- 感知和控制在**同一个循环里**也行（先简单），但**不许 await 任何超过一帧的东西**。
+- 老路径（`combat.mjs`）保留，`--servo` 开关切换，A/B 才有对照。
+
+**验收**：`node tools/batch-run.mjs --n 12 --tag v3a --servo --model …` 对比 `v2e`：
+周期 p50 ≤ 45 ms、用时中位 ≤ 9 s、PASS(正确性) ≥ 11/12。
+
+---
+
+## 6. M4 挥击节拍 + 视觉命中确认
+
+- 挥击不再"挥一刀然后重新看"，而是 `nextAttackAt = now + 650` 的**计时器**。
+- **命中确认只能用视觉**（🔴 不能读血量做决策，那会破坏"纯视觉"这条线）：
+  - 目标框面积**突增后突减**（击退）或
+  - 目标区域**出现受伤红闪**（MC 的 hurt overlay，可对框内做 R-B 差值突增检测）
+  - 两者都没有 ⇒ 记一次 `whiff`，连续 3 次就退 0.5 m 重对准（沿用现有"贴脸退半步"的经验）。
+- 打死了怎么判：**模型连续 3 帧无框** + 距离 >2.2 m ⇒ 结束（这条已经在 v2e 里验证过，别改）。
+
+**验收**：攻击间隔 p50 = 650±80 ms；`whiff` 比例 ≤ 20%；12 次打死 ≥ 11。
+
+---
+
+## 7. M5 监管通道（外环）
+
+```js
+// space3d/mc/supervisor.mjs
+// stdin 一行 JSON 一个指令：
+{"cmd":"status"} {"cmd":"pause"} {"cmd":"resume"} {"cmd":"stop"}
+{"cmd":"target","cls":["zombie","skeleton"]} {"cmd":"goto","x":0,"z":0}
+// stdout 每 2 Hz 一行摘要（不含原始帧）：
+{"t":1234,"target":{"brg":-3.1,"range":2.4,"conf":0.87},"cmd":{"mv":0,"atk":1},"stuck":false}
+// 事件（状态迁移才发）：
+{"ev":"lock"} {"ev":"lost"} {"ev":"hit"} {"ev":"whiff"} {"ev":"stuck"} {"ev":"fell-off"}
+```
+
+- 中断用**已经有的** `driver.stop()` + `AbortController`，别重造。
+- `pause` = 内环空转但不再发动作；`stop` = 退出内环 + 松手 + 落报告。
+
+**验收**：跑着的时候手动 `pause/status/resume`，动作真的停/继续；`stop` 后 1 s 内进程退出、报告完整。
+
+---
+
+## 8. M6 跑酷/寻路也切过来（收益第二大）
+
+`mc/exec.mjs` 现在是"吃 `Step[]` 批量开环执行"，最典型的补丁就是 `pendingHop`：
+跳完记下距离，下一轮再看"上没上去"。**这就是没有内环的证据**。
+
+改法：
+- `servo` 加一个"航点模式"：目标是世界坐标（这个有真值/规划结果，不需要视觉测距）；
+- 每帧：`err = bearing(waypoint)`，`move = 1`；前方 1 格高差 ⇒ 跳；脚下空 ⇒ 停；
+- `scan.mjs` 降到 5 Hz 插进内环（**双目视差天生要横移，不能每帧**）。
+- 删掉 `pendingHop / hopFail`。
+
+**验收**：`tools/regress.mjs` 6/6 逐位一致；`tools/mc-steps-run.mjs` 在真服上仍通过（`mcroom5` 5.39 m、碰撞 0）。
+
+---
+
+## 9. 坑（继承的 + 这一轮新增的）
+
+| 坑 | 现象 | 对策 |
+|---|---|---|
+| 内环里发 RCON | 每帧 3 次 = 60 ms，周期直接被吃掉 | 真值只用于日志：**每 0.5 s 采一次**，放内环外 |
+| 每帧 `look` 全量 | 视角抖、像帕金森 | 死区 1.5° + 每帧最多 6° + `relative:true` |
+| `setInterval` 叠加 | Windows 定时器精度 ~15 ms，误差会累积 | `performance.now()` 自己算"下一拍该是几点"，超时就跳过不补 |
+| 抓帧是硬上限 | `window` 通道 25~40 ms ⇒ 内环封顶 25 Hz | 模型不必每帧跑，隔帧跑 + 滤波外推 |
+| 读血量做命中确认 | 破坏"决策链不读实体"这条线 | 只用视觉（红闪 / 击退） |
+| 走得快 = 走错也快 | 掉台、撞墙都更快 | 硬闸放内环内部：脚下空 ⇒ 立刻松手；`fellOff` ⇒ 直接安全态 |
+| 日志爆炸 | 一天几万帧 | 环形缓冲（最近 300 帧）+ 2 Hz 摘要 + 事件流 |
+| 顺手把 `attack` 改成非阻塞 | 离散模式 A/B 就没对照了 | **别动老动作**，新加 `attackPulse` |
+| 一次全换 | 出问题分不清是滤波、伺服还是安全闸 | M3 只接管"走+转"，挥击仍走老路径，先拿到 A/B 数字 |
+
+---
+
+## 10. 命令速查
+
+```bash
+# 老基线（离散模式，保留作对照）
+node space3d/tools/batch-run.mjs --n 12 --dist 8 --max 25 --tag v2e \
+     --model space3d/runs/mobs/mobs-v2b/weights/best.onnx
+
+# 新内环（M3 之后）
+node space3d/tools/batch-run.mjs --n 12 --dist 8 --max 25 --tag v3a --servo \
+     --model space3d/runs/mobs/mobs-v2b/weights/best.onnx
+
+node space3d/tools/batch-summary.mjs v2e
+node space3d/tools/batch-summary.mjs v3a
+
+# 单测 / 回归
+node --test space3d/test        # 22 个
+node space3d/tools/regress.mjs  # 6 个 golden 配置逐位对比
+```
+
+---
+
+## 11. 现在的资产（别搞混）
+
+```
+现象/模型： runs/mobs/mobs-v2b/weights/best.onnx   ← 战斗用这个（v1 近距瞎、v2 远景崩，都只作对照）
+数据集：    datasets/mobs-v2/  1960 帧 / 10299 标签 / 71 类全覆盖
+基线报告：  out/vision-combat/batch-v2e-*.json（12 次）+ v2d（10 次）
+测距探针：  out/vision-combat/mob-probe.json
+设计文档：  docs/架构-内环伺服与外环监管-20261204.md（模式 + 架构 + 复用清单）
+旧结论：    docs/交接-认怪接入-v2-20261204.md（模型怎么接、两个把 PASS 打回 0 的坑）
+```
+
+**一句话交接**：先把文件拆开（M1）、把驱动解阻塞（M2）—— 这两步做完，"内环"就已经只是
+一个 `while` 循环的事了；剩下的都是调参和验收。

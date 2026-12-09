@@ -1,0 +1,140 @@
+# 交接：让 AI 学会"玩游戏"（动作链路）—— 2026-12-04
+
+> ✅ **这份里"下一篇第一件事"已经做完了，结论看 `交接-砍树打通-20261204.md`。**
+> 一句话：mod 补了 `attack {state}`（按住左键），`digThrough` 改成真按住，新增 `chop`；
+> `probe-skills` **4/4 全绿**，模型自己砍下 2 格、背包拿到 2 个木头。
+> 另外这份 §5 的第 3 步（scan）仍未做，且发现了一个更隐蔽的坑：
+> `--allow destroyBlocks` 从来没传导到动作目录 ⇒ `digThrough`/`chop` 对模型一直不可见。
+>
+> 上一份：`交接-伺服化落地-M0到M3-20261204.md`（打怪的伺服化）。
+> 这一份讲**另一条线**：让 LLM 玩家（`apps/mc-now/main.mjs --ai --brain llm`）真的会玩。
+>
+> **一句话结论**：走路已经能"走远、撞墙自己停"；**挖方块/砍树现在做不到**，
+> 而且不是提示词的问题 —— 是 **mcctp 的 `attack` 只能短按**，MC 的挖掘进度在松手时清零。
+> 这件事必须动 mod（Java 侧），下一篇交接的第一件事就是它。
+
+---
+
+## 1. 现在的真实能力（2026-12-04 14:00 实测）
+
+| 能力 | 状态 | 备注 |
+|---|---|---|
+| 看画面做决策 | ✅ | deepseek-flash，1~3 s 一轮，`{see, action, args, say}` |
+| 走远（8~12 米） | ✅ | 改提示词之后；撞墙自己 `turn` 换方向 |
+| 走到撞墙自动停 | ✅ | 新 `walkUntilBlocked`，实测 1.7 s 停在墙前 3.2 m |
+| 挖**软**方块（土/沙） | ⚠️ 可能 | 挖掘时间 <150 ms 的能挖穿，其余不行（见 §2） |
+| **挖木头/石头** | ❌ | **做不到**，`attack` 短按 + MC 进度清零 |
+| 砍树 | ❌ | 缺"挖穿"能力 + 缺拾取 |
+| 合成 / 背包 / 用工作台 | ❌ | 目录里没有这些动作 |
+
+---
+
+## 2. 为什么挖不穿（真机定位，不是猜）
+
+`mcctp` 的 `attack` 是**短按**（mod 内部 press 约 3 tick 就松）。而 MC 的规则是：
+**松开左键 = 挖掘进度清零**。于是：
+
+```
+按 150ms（进度 ~10%）→ 松手（清零）→ 再按 150ms（又从 0 开始）……
+```
+
+实测（`tools/probe-skills.mjs`）：
+
+| 试法 | 结果 |
+|---|---|
+| `dig {n:1,sec:5}`（驱动每 60 ms 补一次脉冲） | 5 秒后原木**还在**（画面上能看到裂纹，但永远停在裂纹） |
+| 高频补脉冲（10 ms 间隔 3 秒） | 原木**还在** |
+| 直接发 `attack {state:'start'}`（赌 mod 认 state） | 原木**还在** —— mod 不认这个参数 |
+
+⇒ **必须给 mod 加一个"按住左键"的动作**（`attack {state:'start'|'stop'}` 或 `digHold`），
+约 10 行 Java + 重新打包。验收：`node tools/probe-skills.mjs --only dig` 由红转绿。
+
+> ⚠️ 别用 `/setblock … air` 之类的 RCON 绕过 —— 那是**替 AI 挖**，不是让它学会挖。
+
+---
+
+## 3. 这次加了什么（已提交的代码）
+
+### 3.1 `src/actions/skills.js` —— **闭环动作**
+
+目录里原来的 `walk` / `dig` 是开环的（"按住 N 秒"）。这一层补上"看着办"：
+
+| skill | 判据 | 实测 |
+|---|---|---|
+| `walkUntilBlocked({maxM,sprint})` | 每 240 ms 比一次画面，连续 3 次"几乎不变" ⇒ 撞墙 | 1.7 s 停在墙前，位移 3.20 m ✅ |
+| `digThrough({maxMs,boxFrac})` | 只看**准星那一小块**：和**开挖前那一帧**比，≥35% = 挖穿；2.2 s 还没到 12% = 挖不动 | 对基岩 2.4 s 判"挖不动" ✅（对原木也判"挖不动"——因为 §2 那个 bug，判断本身是对的） |
+
+**怎么挂上去的**：`withSkills(driver, skills)` —— 认识的 id 自己跑，其余透传。
+队列 / 目录 / 安全闸一行没改。`apps/mc-now/main.mjs` 里已经接好（`--actions` 那条路）。
+
+### 3.2 动作目录 + 提示词
+
+- `actions/minecraft.json` 加了两条：`walkUntilBlocked`（risk=move）、`digThrough`（risk=**destroy**，
+  要 `--allow injectInput,destroyBlocks`）
+- `src/brain/prompt.js`：
+  - 走路：开阔就 8~12 米（实测改完模型立刻从 `walk 3` 变成 `walk 10`）
+  - 砍树：教了"对准 → digThrough → 走两步捡 → 抬头挖上一格"的流程（**等 §2 修好才能真用**）
+
+### 3.3 `tools/probe-skills.mjs` —— 真机验收脚本
+
+三项：挖原木（要真挖掉）、挖基岩（要 4 s 内停手）、撞墙（要停住 + 位移 1.5~4.5 m）。
+现在 **2/3**：撞墙 ✅、挖基岩 ✅、挖原木 ❌（§2 的 mod 问题）。
+
+---
+
+## 4. 真机踩到的坑（都写进代码注释了）
+
+| 坑 | 现象 | 对策 |
+|---|---|---|
+| **方块交互距离是 4.5** | 站 4.5 m 外，准星**明明对着原木**却挖不动，画面无任何提示 | 测试要 ≤4 m；`digThrough` 报"挖不动（太硬/太远/没对准）" |
+| **挥手动画会糊在准星上** | 对着**基岩**挖，准星框里稳定有 5~8% 像素在变 ⇒ 被当成"有进展"，死挖 8 秒 | 判据改成"和**开挖前那一帧**比"，不是"和上一帧比" |
+| **`execute if block … run say YES` 永远返回空串** | 于是"方块还在不在"永远判成"已挖掉"（我第一次的验收全是假绿） | 判存在必须用**不带 `run`** 的 `execute if block …`，不存在会回 `Test failed` |
+| **窗口失焦会掉帧** | 抓帧从 30 ms 变 200+ ms，`walkUntilBlocked` 会误判"没动" | 跑之前 `reparkClient()`；`stillFrames` 给到 3 次 |
+| 目录里 `scan` 有、链路没接 | 模型能看到 `scan` 这个动作，但 mcctp 驱动不支持 ⇒ 选了也执行不了 | 要么接进 skills，要么从 cleaner 里摘掉 |
+
+---
+
+## 5. 下一篇交接的第一件事（按顺序）
+
+```
+1. mod：加"按住左键"。mcctp 1.2.0 现在 attack 只有短按。
+   验收：node tools/probe-skills.mjs 三项全绿（尤其 --only dig）
+   注意：改完要重新打包 + 同步到 D:/Minecraft/.ai/mods，并在 launch-ai 里更新 sha256
+
+2. skills：加 chop（= 对准 → digThrough → 前走 1~2 m 捡 → look -20 挖上一格）
+   验收：真机放一根 4 格原木，模型收到"去砍树"后 60 s 内拿到 ≥2 个木头
+
+3. 把 scan（VFH 扇区）接进 skills
+   它有 2.4 s/次（三档低头），只能**降频**用：每 10~30 米 / 换地形时扫一次
+   接上之后 walkUntilBlocked 就能变成"知道前面是坑还是墙"
+
+4. 提示词：§3.2 已经写好砍树流程，等 1 完成后再加"捡东西"和"合成"的段落
+```
+
+---
+
+## 6. 怎么跑（能直接复制的命令）
+
+```bash
+# 起环境（两个窗口）
+cd /d/Minecraft/server && java -jar server.jar nogui
+cd /d/deepseek/3-Life/dsh-play-now && node tools/launch-ai.mjs --mc auto --no-subtitles
+
+# 验闭环动作（不接模型）
+node tools/probe-skills.mjs
+
+# 让模型自己玩（**挖东西必须给 destroyBlocks**，否则 dig/digThrough 会被安全闸拒）
+node apps/mc-now/main.mjs --ai --watch --brain llm --brain-model deepseek-flash \
+     --actions --live --allow injectInput,destroyBlocks --driver mcctp --idle-wake 4
+
+# 单测
+node --test test/skills.test.mjs test/play-prompt.test.mjs test/brain.test.mjs
+```
+
+---
+
+## 7. 一句话
+
+> **"走远"已经解决了（提示词 + walkUntilBlocked）；"砍树"卡在 mod 上 ——
+> `attack` 是短按，而 MC 一松手就把挖掘进度清零。**
+> 下一篇第一件事：给 mcctp 加"按住左键"，然后 `probe-skills` 三项全绿，再谈砍树。

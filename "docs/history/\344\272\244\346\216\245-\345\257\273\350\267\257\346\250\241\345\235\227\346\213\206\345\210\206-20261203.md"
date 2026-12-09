@@ -1,0 +1,821 @@
+# 交接：MC 寻路的"腿脚" —— 动作集 / 执行器 / 场景普查
+
+> 2026-12-03 · v3（v2 的结论全部保留，只重排了顺序：正文只留决策，调研挪到附录）
+>
+> **给下一个会话。** 这份文档只回答三件事：现在缺什么、先做什么、哪些别再试。
+> 全部读完约 15 分钟；只看 §0 + §6 约 3 分钟就能开工。
+
+**目录**
+- [0. 30 秒版](#0-30-秒版)
+- [1. 三个定了方向的数](#1-三个定了方向的数)
+- [2. 六级腿脚](#2-六级腿脚)
+- [3. 现在的代码（别重做）](#3-现在的代码别重做)
+- [4. 目标架构](#4-目标架构)
+- [5. 决策表（遇到坡/沟怎么选）](#5-决策表遇到坡沟怎么选)
+- [6. 任务](#6-任务)
+- [7. 坑](#7-坑)
+- [8. 命令](#8-命令)
+- [9. 别再试](#9-别再试)
+- [10. 判据](#10-判据)
+- [附录 A：市面怎么做](#附录-a市面怎么做)
+- [附录 B：能接的现成轮子](#附录-b能接的现成轮子)
+- [附录 C：来源](#附录-c来源)
+
+---
+
+## 0. 30 秒版
+
+**判据**
+
+> **规划器不该知道"MC"或"小车"这两个词。** 它只知道：从 A 到 B 要多久（**秒**）。
+> "怎么去"由 `ActionSet` 说了算（每个身体一份）；"去了没有"由 `Executor` 说了算（每个驱动一份）。
+> 中间传的东西叫 `Step`，不是航点。
+
+**现状一句话**：重建、规划、执行三段都能跑（`mcroom5` 长度比 1.00、真服偏离中位 8 cm、54 个落点全到），
+但**腿脚只有 L0** —— 会走、会上 1 格、会掉。**不会跳、不会挖、不会放**。
+
+**下一步顺序**（T0 已完成，T1 没跑完不许动 T2/T3，否则行为和结构同时改，出问题分不清是谁的错）：
+
+```
+T0 造场景(3h) ✅ → T1 抽 ActionSet(2h) → T2 Step 格式(3h) → T3 补动作(1.5d) → T4 执行器(1d)
+                                                                ↘ T5 斜跳普查(2h，可能砍)
+T6 真机动作集(1h) 可随时插
+```
+
+**三个定了方向的数**（详见 §1）
+
+| 数 | 值 | 意味着什么 |
+|---|---|---|
+| 跳跃高度 | **1.252 格** | `dh=2` 的坡，跳一辈子也上不去 ⇒ 只能**挖/放** |
+| 冲刺跳位移 | **3.78 格**（跨 3 格空） | **4 格沟只能搭桥**，这是物理上限不是保守 |
+| 现有场景加跳净增 | **0 格** | 之前"寻路已达标"**只覆盖平地**，必须先造场景 |
+
+---
+
+## 1. 三个定了方向的数
+
+### 1.1 物理实测（`prismarine-physics` 逐 tick，不是查的）
+
+脚本已提进 `tools/action-probe.mjs`（数据在 `out/action-probe.json`）。MC 1.21.11，平地，脚位 y=100，平台边缘 x=10：
+
+| 项 | 实测 | 说明 |
+|---|---|---|
+| 跳跃高度 | **1.252 格** | 和理论 1.2522 一致 ⇒ 物理引擎可信 |
+| 冲刺跳位移 | **3.63 格** | 从**最靠边的起跳点**（x=10.12）量；跨 3 格空，跨 4 格掉 |
+| 走路跳位移 | **2.04 格** | 2 格空必须贴边起跳（起跳点再早 0.1 格就掉） |
+| 站定起跳位移 | 1.46 格（不冲刺）/ 2.88 格（冲刺） | 1 格对角要 1.41 格 ⇒ 走刚好够、**冲刺会飞过头** |
+| 跨 4 格空 | **掉** | 需要 FMM（起跳后按疾跑），bot 做不了时序 |
+| 起跳点容差 | **±0.2 格** | 早 0.2 格就掉沟里 —— 执行器最难的地方 |
+
+🔴 **v3 修正了两个数**：旧版把"位移"写成 `落点 − jumpAt`，而 `jumpAt` 是**命令阈值**，
+实际起跳总晚 1 tick。冲刺时差 0.15 格看不出来，走路跳差**一整格**（3.10 → 2.04）。
+真值由 `simulate()` 回报的 `jumpX` 才算得出来。结论不变（4 格空过不去），但
+"2 格空随便过"改成"2 格空必须贴边"。
+
+🔴 **最反直觉的一条**：我原以为"冲刺跳能跨 4 格空"，实测只能跨 **3 格**。
+pathfinder 的 `d ≤ 4` 正好等于"跨 3 格空" —— 它不是保守，**是物理上限**。
+Baritone 说的"parkour 2~4 格空"里的 4 格，是靠助跑 + 特定高度凑出来的，不是纯平跳。
+
+### 1.2 覆盖普查（`tools/parkour-census.mjs` 实测，2026-12-03）
+
+**T0 已做完**：三条测试道在 `mc/mcroom.mjs`（`mcslope` / `mcgap` / `mcpillar`，
+走廊 3 格宽、两侧砌墙、沟底比台面低 6 格），数字在 `out/parkour-census.json`，
+判据被 `test/parkour.test.mjs`（6 条）钉死。
+
+| 道 | 可站格 | L0 走 | L1 +冲刺跳 | L2 +挖 | L3 +桥(16块) | L4 +斜跳 | 结论 |
+|---|---|---|---|---|---|---|---|
+| `mcslope` | 87 | 54 | 54（**+0**） | **87（+33）** | 54（+0） | 54（+0） | 陡坡顶**只有 L2 能上** |
+| `mcgap` | 120 | 27 | 45（+18） | 45（+0） | **81（+36）** | 45（+0） | 3 格沟只有 L1；4/5 格沟只有 L3（5 块桥） |
+| `mcpillar` | 218 | 6 | 6（+0） | 6（+0） | 123（+117） | **123（+117）** | 柱列末：**不含放块时只有 L4** |
+
+三条硬结论：
+
+1. **陡坡（dh=2）跳完全无效**：L1/L4 一格没多，`maxStepUp` 调到 2.0 也是白搭；
+   只有"削台阶"能过（L2 净增 33 格）。这一条把 §9.2 从"猜测"变成"实测"。
+2. **4 格沟谁都跳不过**，挖也没用（对面没有可挖的坎），只能搭桥；5 格沟同理（5 块）。
+3. **1 格对角柱在"没方块"时确实只有斜跳能过**（117 格）；但背包里有 10 块时
+   L3 搭桥也能到 —— 所以**斜跳的价值只能用 L4 vs L1 来量**，不能算进含放块的列。
+   另外 `action-probe` 显示：站定起跳只有 1.46 格（1 格对角要 1.41），落点误差 0.38 格，
+   240 组控制里只有 3 组能落在 1×1 的目标柱上 → 柱列斜跳是**精度跑酷**，不是通用能力。
+
+**现有三个真场景**（`room` / `stairs` / `yard`，都是之前跑过的）：
+
+| 场景 | 可站格 | L0 可达 | L1 可达 | L4 可达 | 跳的净增 |
+|---|---|---|---|---|---|
+| `room` | 91 | 61 | 61 | 61 | **0** |
+| `stairs` | 115 | 49 | 49 | 49 | **0** |
+| `yard` | 224 | 149 | 149 | 149 | **0** |
+
+🔴 **这是整份文档最重要的一个数**：`mcroom5` 长度比 1.00、`trajopen` 0.37 m 偏差、54 个落点全到达 ——
+这些结论**只覆盖平地**。三个场景里 `L1`/`L4` 一格都没多到，不是因为做得好，是因为**地形里根本没有需要跳的地方**。
+⇒ 所以判断动作集能力**只能用 `mcslope`/`mcgap`/`mcpillar`**，别再拿那三个场景说"寻路已达标"。
+
+### 1.3 术语对齐（用户说的"旋转跳"要先翻译）
+
+| 中文叫法 | 社区术语 | 物理含义 | bot 能不能做 |
+|---|---|---|---|
+| 跳远 / 连跳 | 4b jump | 平地冲刺跳跨 4 格空；理论极限 4.875 格（要梯子/附魔台辅助） | 只能 3 格空；4 格要精确时序（FMM） |
+| **斜跑** | 45° strafe | 斜向走 + 视角转 45°，加速度 1.0 vs 直线 0.98（**只快 2%**） | 需要 tick 级操作 |
+| **旋转跳** | **Neo**（single/double/triple） | 绕过 1/2/3 面墙落点，要求转向 <1 tick、角度误差 ±11.5° | 🔴 **人类高阶技巧，不做** |
+| 垫脚 | pillaring | 跳起来在脚下放块 | pathfinder 有（`allow1by1towers`） |
+
+**"山坡上去要旋转跳"这句话，先翻译**：
+- "跳不上去、得侧着找地方" → 是**高差 2 格**，解法是挖/放（§1.1）
+- "只有斜着才能落到那格" → 是**斜跳**，pathfinder 不生成，要自己写执行器（T5）
+- 真是 Neo → 放弃。人类要练几百小时，别让 bot 在生存服里试
+
+---
+
+## 2. 六级腿脚
+
+| 级 | 动作 | 谁能做 | 需要什么 | 我们的现状 |
+|---|---|---|---|---|
+| **L0** | 走 8 邻域 / 上 1 格 / 掉 ≤4 | 所有身体 | 无 | ✅ 已有（`astarWalk` 就是它的雏形） |
+| **L1** | 冲刺跳：跨 2~3 格空 / 跳上 1 格 | MC 人、pathfinder | sprint | ⚠️ 没有（`maxStepUp` 只表达"高差"，没有"水平跳跃"） |
+| **L2** | 挖：打通 1×2 通道 / **削出台阶** | MC 人、pathfinder | 工具 | ❌ 没有（`walk=0` 就是墙，绕不过就报无路） |
+| **L3** | 放：搭桥 / 垫脚 / 填坑 | MC 人、pathfinder | **背包方块** | ❌ 没有 |
+| **L4** | 斜向跳（对角）/ 空中横移 | 只有自己写执行器 | tick 时序 | ❌ 没有（T5 先普查） |
+| **L5** | Neo 旋转跳 | 人类 | — | 🚫 不做 |
+
+**Terminology 对照**（写代码时别混）：
+
+| L 级 | ActionSet id | 用于 |
+|---|---|---|
+| L0~L1 | `grid8` | 2.5D 走行图（真机底盘、SGM 建图） |
+| L0~L3 | `mc` | 3D 方块世界（MC bot） |
+| L0 | `diffdrive` | 真机差速底盘（`stepUp` 只到 0.15） |
+
+---
+
+## 3. 现在的代码（别重做）
+
+| 层 | 文件 | 状态 |
+|---|---|---|
+| 重建 | `tsdf.js` `surface.js` `occupancy.js` `walkmap.js` `groundheight.mjs` `groundprior.mjs` | 可用，数字见 `docs/接现实-20261203.md` |
+| 位姿 | `vo.mjs` `pgo.mjs` `mc/pose.mjs` | 可用（PGO 回环 6.53→0.11 m） |
+| 规划 | `planner.mjs`（`planPath`/`smoothPath`/`toWaypoints`/`validateOnGt`/`Navigator`/`speedCommand`） | 可用，但**动作集写死在 8 邻域**，**输出只有航点** |
+| MC 离线 | `mc/mcpath.mjs`（`blockWorld`/`mcAstar`/`checkLegality`/`snapFeet`） | 可用，规则对齐 pathfinder |
+| MC 执行 | `drivers/mineflayer/child.mjs`：`turn/look/walk/strafe/jump/dig/use/wait/follow/come/goto` | 有**原语**，没有**编排**（`jump` 只按一下） |
+| 评估 | `tools/{traj-eval,regress,plan-replay,mc-plan-precheck,mc-live-run,front-bench,parkour-census,action-probe}.mjs` + `test/*.test.mjs`（87 条） | 全绿；`regress` 6/6 逐位一致 |
+
+**回归基线（别踩坏）**
+- `mcroom5`：gt 我们 5.39 m / MC 5.41 m（长度比 1.00）、航点 18/18 落地、逐步合法 17/18
+- 真服实跑：`mcroom5` 4/4 段到达、走线偏离中位 **8 cm**；`trajopen` 7/7 段、0.37 m
+- 演示：`mc-demo-patrol.mjs` 6 圈 = 54 个落点全到达
+
+### 3.1 两套 A* 不是"重复"，是两种分辨率
+
+| | 2.5D 走行图 | 3D 方块世界 |
+|---|---|---|
+| 一格代表 | 25 cm（`cell=0.25`）或 1 m | 1 m 方块 |
+| 能表达 | 地面高 + 可走性 | 天花板、悬空、桥、洞、1 格宽通道 |
+| 适合 | **全局**（几百米，快） | **局部**（几十格，准） |
+| 挖/放 | ❌ 表达不了（墙厚两层怎么办） | ✅ 天然 |
+
+⇒ 正确架构是**两级**：全局 2.5D 出"路标"，局部 3D 出"动作序列"（Baritone 也是这么分段的）。
+**要统一的是"动作语义 + 代价口径"，不是搜索代码。** 所以 T1 的价值是"统一口径"，不是"消除重复"——
+现在能跑的东西别急着大改。
+
+---
+
+## 4. 目标架构
+
+```
+重建（与身体无关）      tsdf / walkmap / occupancy        →  2.5D 图 + 3D 体素
+   ↓
+规划（与身体无关）      astar + 代价口径（秒）            →  Plan { steps[] }
+   ↓
+腿脚（每个身体一份）    ActionSet: grid8 / mc / diffdrive  →  Step { kind, from, to, cost, effects }
+   ↓
+执行（每个驱动一份）    Executor: follow / dig / place / jumpTo  →  成功 / 失败 / 重规划
+```
+
+### 4.1 `Step` 格式（**航点必须降级**）
+
+现在的 `toWaypoints` 把一切压成 `{x,y,z,yaw,seg,cum}` —— 上台阶和平走长得一样，
+"这里要挖"、"这里要助跑"全丢了。执行层拿到它只能猜。改成：
+
+```js
+/**
+ * 一步 = 一个动作。规划器的输出单位。
+ * @typedef {object} Step
+ * @property {'walk'|'stepUp'|'drop'|'jumpUp'|'jumpGap'|'dig'|'place'|'turn'} kind
+ * @property {number[]} from   [x,y,z]（MC 里是脚位整数，真机是世界浮点）
+ * @property {number[]} to
+ * @property {number}   costS  预计耗时（秒）—— 唯一的代价口径
+ * @property {object}   [req]   { sprint?:boolean, blocks?:number, tool?:'pickaxe', headClear?:2 }
+ * @property {object}   [effects] { break?:number[][], place?:number[][] }  // 世界变更清单
+ * @property {object}   [ctrl]  斜跳才用：{ yaw, jumpTick, strafe } 由物理搜索生成
+ */
+```
+
+- **航点 = `steps.filter(s => s.kind === 'walk').map(s => s.to)` 的投影**，不是主输出
+- `smoothPath` / `toWaypoints` 保留（`mc-live-run` 还在用），新增 `toSteps`
+- 验收：现有三条路跑出来，**walk 步的航点与旧 `toWaypoints` 逐位一致**（纯加层，不改数）
+
+### 4.2 挖/放不做世界状态建模
+
+A* 里如果真去模拟"挖掉这块之后地图变了"，状态就得是 `(格子, 改动集合)` —— 状态空间爆炸，
+而且收益小（挖 1 格通道很少改变后续连通性）。
+
+**做法（Baritone / pathfinder 一致）**：挖/放算成**边的代价 + 副作用清单**，
+搜索时假设"挖了就通了"，执行时真去挖，失败就重规划。
+
+```js
+// 边的代价（秒）
+walk      = dist / speed
+stepUp    = 0.25 + 0.25 * dh
+jumpGap   = 0.55 + 0.12 * gapCells        // 起跳+滞空+落地缓冲
+dig       = 0.15 + digTime(block, tool)   // 见 §5.2
+place     = 0.30 * blocks + 0.15          // Baritone 给 1 s，我们给 0.45 s（先别学它抠）
+detour    = 绕路多走的 walk 代价
+```
+
+三条判据能直接比：`digCost(方块, 工具)` vs `placeCost × 块数 + 背包余量惩罚` vs `detourCost`。
+
+### 4.3 方块预算：不进化搜索状态，做"两遍 + 事后核对"
+
+pathfinder 把 `remainingBlocks` 放进 `Move`（状态 ×N）。我们的格子级 A* 用 `TypedArray` 索引，加一维代价太大。折中：
+
+1. 第一遍：按"方块无限"搜，得到 `toPlace` 总数 `n`
+2. 若 `n > 背包可用方块数` → 把 `place` 边代价 × 8 再搜一遍
+3. 还是超 → 返回 `null` + `reason:'not-enough-blocks'`（**明确报错，别偷偷规划一条走不通的路**）
+4. 执行前再核一次背包（可能刚被别的行为消耗了）
+
+### 4.4 执行器：失败必须可见
+
+`child.mjs` 现在的 `goto` 是 `GoalNear(x,y,z,1)` + 1.5 格容差，**它会自己重新规划**——
+pathfinder 可能走一条跟我们规划的不一样的路（比如自己去挖墙）。这对"验证我们的规划"是致命的。
+
+所以 T4 要加三个动作（不是替换 `goto`，是**并存**）：
+
+| 动作 | 语义 | 失败返回 |
+|---|---|---|
+| `follow {points, tol}` | 沿折线走（`GoalNear` 半径 0.4 + 逐点推进） | `{ok:false, at:idx}` |
+| `dig {pos}` | 挖指定方块（带 deadline） | `{ok:false, reason:'timeout'}` |
+| `place {pos, face, item}` | 在指定面放指定方块 | `{ok:false, reason:'occupied'}` |
+
+🔴 **上游 pathfinder 2.4.5 有已知坑**：放置被拒（`equip` 失败 / 位置被占）会**卡死**，
+社区 fork 才修。我们自己的执行器必须：**每个动作带 deadline + 失败重试 1 次 + 之后把该格拉黑**。
+
+---
+
+## 5. 决策表（遇到坡/沟怎么选）
+
+设 `dh` = 目标脚位比当前高多少格，`gap` = 中间空几格。
+
+| 情况 | 首选 | 次选 | 禁止 |
+|---|---|---|---|
+| `dh ≤ 1` | **直接走/跳**（L0 上台阶） | — | 别挖（浪费） |
+| `dh = 2`（"上不去的坡"） | **削台阶**：挖目标列最上面 1 格（L2，不耗资源） | 垫 1 块再跳（L3） | 🔴 **跳，跳不上去**（1.252 格） |
+| `dh ≥ 3` | **绕**（`detour < 3·dig` 时） | 螺旋挖台阶（L2）/ 垫 n 块（L3） | 直着往上跳 |
+| `gap ≤ 2` | **冲刺跳**（L1，稳） | 走路跳（2 格要贴边） | — |
+| `gap = 3` | **冲刺跳**（L1，极限：位移 3.78 / 需 3.7） | 搭桥 | 起跳点离边缘 > 0.6 格就别跳 |
+| `gap = 4` | **搭桥**（L3，4 块）—— 实测冲刺跳过不去 | 人肉 FMM（不做） | 交给 pathfinder（它只到 3 格空） |
+| `gap ≥ 5` | **搭桥**（L3，`gap` 块） | 绕 | 跳 |
+| 1 格宽通道 | **直线进入**：门洞前后各留 1 格对齐格心 | 挖宽（L2） | 斜着进（会蹭墙角） |
+| 净空 2 格（低天花板） | **只能走**（跳要 2.5 格高） | — | 任何 jump 边 |
+
+### 5.1 "削台阶"到底挖哪一格（别挖错）
+
+站着 `y`（脚位），前方列顶面比脚位高 2 格。**挖目标列的最上面一格**，不是挖自己脚下：
+
+```
+挖前：  你自己 y+1 空 / y+2 空         目标列：y+1 实心、y+2 实心   ← 站不上去
+挖掉：  (nx, y+2, nz) 这一格
+挖后：  目标列：y+1 实心 / y+2 空      ← 高差变 1，直接走上去
+```
+
+🔴 **两个必须做的检查**（不做就是灾难）：
+- 上方 `y+3` 不能是承重的沙/砾石（会塌下来埋人）——对应 `dontMineUnderFallingBlock`
+- 目标列四邻不能有水源/岩浆源（挖穿会灌进来）——对应 `dontCreateFlow`
+
+### 5.2 挖一块要多久（`digCost` 查表，stone 硬度 1.5）
+
+| 工具 | 时间 | 备注 |
+|---|---|---|
+| 手 | **7.50 s** | 基本等于"别挖，绕路" |
+| 木镐 | 1.13 s | |
+| 石镐 | 0.56 s | |
+| 铁镐 | 0.38 s | |
+| 钻石镐 | 0.28 s | 比"绕 2 格"还便宜 |
+
+⇒ `digCost` **必须带工具参数**。规划器不知道 bot 拿的什么镐，就不可能选出对的路。
+（Baritone 就是这么做的：按当前 hotbar 的工具集估 digTime。）
+
+公式（MC 内部）：`每 tick 伤害 = 工具速度 / 硬度 / (能收获 ? 30 : 100)`，除到 1 就破。
+**别抄 pathfinder 的 `1 + 3·digTime/1000`**，那是个模糊加权不是真实耗时。
+
+### 5.3 哪些方块不许挖
+
+| 类别 | 例子 | 处理 |
+|---|---|---|
+| 不可破坏 | 基岩、屏障、命令方块 | 硬禁（`blocksCantBreak`） |
+| 别人的东西 | 箱子、熔炉、工作台、床、门 | 硬禁（挖了 = 偷家） |
+| 承重/会塌 | 沙、砾石、混凝土粉末 | 上方有就禁 |
+| 临水/临岩浆 | 任意方块，四邻或上方是液体 | 禁（会灌水） |
+| 其余 | 石头、泥土、木头 | 允许，按 §5.2 记时间 |
+
+---
+
+## 6. 任务
+
+### 6.0 总览
+
+| 任务 | 交付 | 依赖 | 工期 | 完成标志 |
+|---|---|---|---|---|
+| **T0** 场景+普查 ✅ | 3 个 layout + `tools/parkour-census.mjs` + `tools/action-probe.mjs` | 无 | 3h | 已交付：`out/parkour-census.json`、`out/action-probe.json`、`test/parkour.test.mjs` 6 条绿 |
+| **T1** 抽 ActionSet | `plan/actions.mjs` | T0 可并行 | 2h | 87 单测绿 + regress 6/6 + 三条路逐位一致 |
+| **T2** Step 格式 | `plan/steps.mjs` | T1 | 3h | walk 步与旧 `toWaypoints` 逐位一致 |
+| **T3** MC 动作集 | `mc/actions.mjs` + `mc/canDo.mjs` | T1, T2 | 1.5d | 陡坡能规划出 dig/place；合法率 100% |
+| **T4** 执行器 | `mc/exec.mjs` + child 三个动作 | T3 | 1d | 真服：陡坡上去、3 格沟跳过、4 格沟搭桥 |
+| **T5** 斜跳普查 | 一个数 | T0 | 2h | `<5%` 就砍，写进 §9 |
+| **T6** 真机动作集 | `robot/real/actions.mjs` | T1 | 1h | `trajopen` 路长变长，但无跨台阶边 |
+
+合计约 **3.5 个工作日**（不含 T5 真做）。
+
+---
+
+### T0 造场景 + 普查（✅ 2026-12-03 完成，比预估多花了 1h —— 全花在"场景造错"上）
+
+**交付**
+
+| 文件 | 是什么 |
+|---|---|
+| `mc/mcroom.mjs` | 新增 `mcSlopeFills` / `mcGapFills` / `mcPillarFills` + `TRACKS`（起点、里程碑、可玩区盒子） |
+| `tools/parkour-census.mjs` | 能力轴（L0/L1/L2/L3/L4/ALL）分级可达普查，写 `out/parkour-census.json` |
+| `tools/action-probe.mjs` | 物理探针：跳跃高度 / 冲刺跳位移 / 走路跳 / 站定起跳 / 斜跳，写 `out/action-probe.json` |
+| `mc/fake.mjs` | **假玩家 + 假世界**（`prismarine-physics` 的薄封装），T3 的 `canDo()` 直接复用 |
+| `test/parkour.test.mjs` | 6 条单测，把"陡坡只有挖能上 / 4 格沟只有桥能过 / 柱列只有斜跳能过"钉死 |
+
+**造场景踩的四个坑（下一个会话别重犯）**
+
+1. 🔴 **"放块"不能写成"在脚下垫一块"**：那样等于允许无限往虚空铺路，一次普查冒出 540 个
+   虚空格、把可达集撑爆。正确语义是**按块计价的 bridge**（块数进预算），且只允许在可玩区内铺。
+2. 🔴 **对角柱列的进近必须单格宽、两侧砌墙**：3 格宽的出发平台会让"正交跳"直接抄到柱子上
+   （实测 L1 就过）；不砌墙时 bot 会往北边铺 15 块桥绕过整条柱列。
+3. 🔴 **陡坡每级必须进深 2 格**：进深 1 格时，挖掉这一级顶块会把人送进凹槽、下一级立刻变
+   dh=3，越挖越深 —— 退化成"螺旋挖"，不是要测的 dh=2。
+4. 🔴 **`prismarine-physics` 里 yaw=0 朝 −z**（和 wiki 的 "+z = south" 差一个符号）：
+   `yaw=-π/2 → +x`、`yaw=-3π/4 → +x+z`、`yaw=+π/4 → −x−z`。别背，扫。
+
+**验收**（全部达成）
+
+- 陡坡：L0/L1/L4 都上不去，L2 净增 33 格 ✅
+- 3 格沟：L1 过、L0 不过；4/5 格沟：L1/L2/L4 都不过，L3（5 块桥）过 ✅
+- 总数落进 `out/parkour-census.json`，结论已回填 §1.2 ✅
+- `node --test space3d/test/*.test.mjs`：87 条全绿（原 81 + 本次 6）
+
+**别做**：别在这里改 `planner.mjs`。T0 只产数据和场景。
+
+---
+
+### T1 动作集抽象（纯重构，**行为必须逐位不变**，2h）
+
+**目的**：统一代价口径，让 `grid8` 和 `mc` 用同一套 `costS`（秒）算账 —— 这样"绕 5 格 vs 挖一堵墙"才可比。
+
+**做什么**
+1. 新增 `plan/actions.mjs`：
+   ```js
+   export const grid8ActionSet = {
+     id: 'grid8',
+     spec: { radius: 0.30, height: 1.80, stepUp: 0.62, maxDrop: 1.2, jumpUp: 0, jumpGap: 0, canDig: false, canPlace: false },
+     neighbors(wm, cell, ctx) { /* 现在 astarWalk 里的 8 邻域循环原样搬过来 */ },
+     costS(edge) { /* 与旧公式逐位等价，只是换成秒 */ },
+   };
+   ```
+2. `planner.mjs::astarWalk` → `astar(wm, s, g, { actions, clear })`，默认 `grid8ActionSet`
+3. `mc/mcpath.mjs::mcAstar` **先不动**（它是 3D 的，等 T3）
+
+**验收（四条，缺一不可）**
+- `node --test space3d/test/*.test.mjs` 全绿（87 条）
+- `node space3d/tools/regress.mjs` 6/6 逐位一致
+- `plan-demo` 在 `trajopen`（gt/sgm）+ `mcroom5`（gt）三条路上，**路长/航点数/最小净空与改前完全一致**
+  （改前先存 `out/before-t1/*.json`，改完 diff）
+- 新增单测：`grid8ActionSet` 对固定小图给出**与旧 `astarWalk` 逐位相同**的 `path`
+
+**别做**：别改代价公式、别改平滑、别动 `wClear` 语义。T1 只搬不改。
+
+---
+
+### T2 `Step` 计划格式（3h）
+
+**做什么**
+1. `plan/steps.mjs`：`toSteps(wm, path, actions)` → `Step[]`；`stepsToWaypoints(steps)` 给旧下游用
+2. `Navigator` 增加 `plan.steps`，`replan()` 同时返回 `steps` 和 `points`
+3. `mc/mcpath.mjs` 增加 `pathToSteps(W, feetPath)`：脚位序列**反推**动作标签，
+   反推不出来就标 `kind:'unknown'`（先暴露，别猜）
+
+**验收**
+- 现有三条路：`stepsToWaypoints(toSteps(oldPath))` 与旧 `toWaypoints(path)` **逐位一致**
+- `mcroom5` 的 18 个航点反推出 18 个 step，`kind` 分布要能对上人工判断
+  （至少 16 walk + 1 stepUp + 1 drop 这种量级），分布打进输出
+- 新增单测：给定脚位序列 → 期望 kind 序列（固定小例）
+
+---
+
+### T3 MC 动作集补全（**主体工程**，1.5d）
+
+在**方块级 3D** 上实现 `mcActionSet`（不要去改 2.5D 图）：
+
+| 动作 | 条件 | 代价（秒） |
+|---|---|---|
+| 走 8 邻域 | 对角要两个正交邻格 `safe` | `dist/5.6`（冲刺） |
+| 上 1 格 | 脚位 +1、头位空 | `0.35` |
+| 掉 ≤4 | 落到最近实心面，中途不能有挡 | `0.15 + 0.05·n` |
+| 跳远 `gap 2..3` | 助跑格前方不更高、`y+2` 空、不在水里；**`gap=3` 额外要求起跳点距边缘 ≤ 0.6 格** | `0.55 + 0.12·gap`，`gap=3` ×1.3 |
+| 跳上 1 格 | 同上 + 落点 `y+1` 可站（pathfinder 里 `d≠4`） | `0.65` |
+| 挖穿 1×2 | 目标列 `y`/`y+1` 可挖；上方不是沙/砾石；不临水 | `0.15 + digTime`（§5.2） |
+| 搭桥 | 前方脚下空、`y`/`y+1` 空、**背包有块** | `0.45 + 0.3·块数` |
+| 垫脚 | 原地 `y+1` 空、`y+2` 空 | `0.5` |
+| 斜跳 | **不做**（T5 评估后再定） | — |
+
+**`canDo()` 判定器（关键）**：每条边在入图前，用 `prismarine-physics` 离线跑一遍，
+而不是从 pathfinder 源码"抄阈值"。伪代码见附录 B.1。
+
+```js
+// mc/canDo.mjs —— 确定性：同一个 world + 同一串控制 = 永远同一个落点
+canDo(world, from, { kind:'jumpGap', dir, gap:3, sprint:true }) → { ok, ticks, land }
+```
+
+**验收**
+- `mcstairs` + `mcroom5` + T0 的三个新 layout：
+  - 我们的路 vs pathfinder 的路，**长度比 1.00 ± 0.05**
+  - `checkLegality` 逐步合法 **100%**（现在 gt 17/18、SGM 14/15 —— 那 1 处是"地图没数据、真实是墙"）
+  - 陡坡场景：**必须规划出 `dig` 或 `place` 才能到顶**，`toBreak`/`toPlace` 清单可直接被执行器消费
+- 输出"动作直方图"（走了多少步、跳了几次、挖了几块、放了几块），存 json
+
+**别做**
+- 别在 2.5D 图上模拟挖（`floor` 改不了"墙有两层"）
+- 别做"挖掉后世界变了"的建模（§4.2）
+- 别为了数字好看关掉 `dontCreateFlow`（会挖穿水管/岩浆）
+
+---
+
+### T4 执行器（**规划能不能落地就看这一步**，1d）
+
+**做什么**
+1. `drivers/mineflayer/child.mjs` 加：`follow` / `dig` / `place`（§4.4 的表）
+2. `space3d/mc/exec.mjs`：吃 `Step[]`，按 `kind` 分派，维护"当前第几步"，
+   失败 → 上报 + 调 `Navigator.replan`（带"这条边不通"的标记）
+3. 真服验证脚本 `tools/mc-steps-run.mjs`：跑 T0 的 `mcslope` / `mcgap`，
+   **开生存模式**（不是创造），背包给 16 个圆石 + 1 把铁镐
+
+**验收**
+- `mcslope` 陡坡：真的挖出台阶走上去（或垫块跳上去），**到达率 100%（3 次重试内）**
+- `mcgap`：3 格沟冲刺跳过去；4 格沟搭桥过去
+- `mcroom5` 回归：`steps` 执行与 `goto` 串行，终点偏差 ≤ 0.6 格（不劣于现在）
+
+**别做**：别把 `goto` 删了。它是兜底，也是"MC 自己的规划"对照组。
+
+---
+
+### T5 斜跳 / 空中横移（**先普查，很可能是 0 收益**，2h）
+
+**为什么放最后**：Baritone 把 `allowDiagonalAscend/Descend` 默认关掉，pathfinder 根本不生成斜跳。
+两个最成熟的实现都不做，我们先有数。
+
+**做什么**
+1. 用 T0 的 `mcpillar`（1 格对角间距）算：**只有斜跳能到**的格数 / 总可站格数
+2. 判据：**比例 < 5% → 砍掉**，写进 §9；> 5% → 排期做执行器（只做斜跳，不做 Neo）
+
+**如果真要做，只有一条路**：用 `prismarine-physics` **搜控制序列** —— 给定起点和落点，
+扫 `yaw × 起跳 tick × 是否按侧向键`，取第一个"落点误差 < 0.3 格"的解，存成 `Step.ctrl`。
+**不要手写死角度**，不同版本的空中加速度不一样。
+
+**验收**：一个数（`out/diag-census.json`）+ 一句话结论。
+
+---
+
+### T6 真机动作集（留的口子，1h）
+
+```js
+export const diffDriveActionSet = {
+  id: 'diffdrive',
+  spec: { radius: 0.35, height: 1.2, stepUp: 0.15, maxDrop: 0.10, jumpUp: 0, jumpGap: 0, canDig: false, canPlace: false },
+  // 8 邻域走，台阶上限 0.15（能过门槛，过不了台阶）、不能跳、不能掉、不能挖不能放
+};
+```
+
+- `tools/plan-replay.mjs` 跑 `trajopen`：路长应该比 `grid8(0.62)` **长一点**（更保守），
+  **不能出现"跨 1 格台阶"的边**
+- 不做控制器，只证明"同一个规划器，换一份 ActionSet 就变成底盘能走的路"
+
+---
+
+## 7. 坑
+
+### 7.1 物理与动作
+
+1. 🔴 **跳跃高度 1.252 格，跳 2 格永远不可能**。`dh=2` 的坡，`maxStepUp` 调到 2.0 也是白搭 ——
+   要不挖台阶，要不垫一块。这是 §1.2"陡坡 L1/L4 全灭"的物理原因。
+2. 🔴 **`maxStepUp` 是"腿脚"，不是普适常数**：底盘 0.62 / MC 的人 1.0~1.05。
+   给 MC 设 1.05 时台阶房可走格 469→608（+30%）。
+3. 🔴 **pathfinder 的 `d` 是"目标位移"，不是"空格数"**：`d=4` = 跨 **3** 格空。
+   写验收标准时别把"3 格空"和"4 格空"混着用。
+
+### 7.2 地图与重建
+
+4. 🔴 **起点常在孤岛上**：`seedWalkable` 把相机站过的列强标可走，四周可能没数据 ⇒ 起点落在 1 格块里 ⇒ A* 永远无路。
+   `planPath` 现在是"失败后把起点拉进目标块再试"。**T1 搬代码时别把这层丢了**（它在 `planPath` 里，不在 `astarWalk` 里）。
+5. 🔴 **8 邻域斜走要管"蹭墙角"，但只挡已知障碍**：一刀切"两个正交邻格必须可走"会把图切碎（实测 1128 格 → 只能到 1 格）。
+6. 🔴 **"能不能走"取决于"看过哪里"**：`mcstairs` 的地图到走廊就到头。MC 的 pathfinder 是全知的，我们的地图不是。
+7. 🔴 **2.5D 高度场表达不了"桥/天花板/悬空"**。挖/放必须在方块级判断，别在 `walkmap` 上"把 `floor` 改低"来假装挖了。
+
+### 7.3 工具链与 MC 接口
+
+8. 🔴 **`bot.goto` 的到点容差写死 1.5 格**（`child.mjs::doGoto`）⇒ 航点间距必须 > 1.5 m，建议 2~2.5 m。
+9. 🔴 **`--res` 不传就默认 640**：101 视角的前端要 60~90 s 才出计划，演示会像"卡住"。演示/实跑一律 `--res 320`。
+10. 🔴 **RCON 判空方块**用 `execute if block <x> <y> <z> minecraft:air` 的 `Test passed/failed`，**不要** `run say`。
+11. 🔴 **`/data get entity <u> Pos` 返回 `[1.5d, 64.0d, -3.2d]`（带 d 后缀）**，正则漏掉 `d` 就整个匹配失败。
+12. 🔴 **`scafoldingBlocks` 决定一切**：`remainingBlocks = countScaffoldingItems()`，只认 **dirt + cobblestone**
+    （`movements.js:76-77`）。背包里是石头/木板 = **一条 place 边都走不了**，而且它不报错，只会"绕远"。
+13. 🔴 **`allowParkour` 两个标准答案相反**：Baritone 默认 **false**，pathfinder 默认 **true**。
+    所以"能不能跳"必须我们**显式配置**，绝不能靠默认值。
+
+### 7.4 挖放与世界变更
+
+14. 🔴 **挖 1 格通道要挖 2 格高**（脚+头），且挖之前要查上方不是沙/砾石（`dontMineUnderFallingBlock`）、
+    不临水（`dontCreateFlow`）。少查一个，挖穿水管就是灾难。
+
+---
+
+## 8. 命令
+
+```bash
+N="C:/Users/10437/.workbuddy/binaries/node/versions/22.22.2-6/node.exe"
+```
+
+**已经存在、现在就能跑**
+
+```bash
+# 每次改完规划器必跑
+"$N" --test --test-timeout=60000 space3d/test/*.test.mjs        # 87 条（T0 加了 6 条 parkour）
+"$N" space3d/tools/regress.mjs                                   # 6/6，~90 s
+
+# 腿脚普查（T0 交付；改任何动作条件后必跑）
+"$N" space3d/tools/parkour-census.mjs                            # 三条道全跑 → out/parkour-census.json
+"$N" space3d/tools/parkour-census.mjs --layout mcslope --json 0
+"$N" space3d/tools/action-probe.mjs                              # 物理探针 → out/action-probe.json
+
+# 离线：我们的路 vs MC 的路（不开服）
+"$N" space3d/tools/mc-plan-precheck.mjs --scene mcroom5 --depth gt --res 373 --cell 0.25 --goal-frame 20
+"$N" space3d/tools/mc-plan-precheck.mjs --scene mcstairs --depth gt --res 747 --goal 13.5,0.5 --step 1.05
+
+# 在线：真服务器（先起服）
+cd D:/Minecraft/server && "<java21>" -Xms2G -Xmx4G -jar server.jar nogui     # 托管后台，别 nohup
+"$N" space3d/tools/mc-live-run.mjs --scene mcroom5 --depth gt --res 373 --cell 0.25 --goal-frame 20 --stride-m 2.5
+"$N" space3d/tools/mc-demo-patrol.mjs --scene trajopen --depth gt --res 320 --laps 6 --cam fp
+
+# 收工：RCON stop（别直接 kill，存档会脏）
+```
+
+**还不存在，对应任务做完才有**
+
+```bash
+"$N" space3d/tools/mc-steps-run.mjs --layout mcslope --blocks 16 --tool iron_pickaxe   # T4
+```
+
+`java21`：`C:/Users/10437/AppData/Roaming/.hmcl/java/windows-x86_64/mojang-java-runtime-delta/bin/java.exe`
+
+---
+
+## 9. 别再试
+
+1. **指望 `mineflayer-pathfinder` 做旋转跳/斜跳** —— 它只生成正交方向的跳跃（`getMoveParkourForward` 只被 4 个 cardinal 调用）。
+2. **靠调 `maxStepUp` 上 2 格坡** —— 跳跃高度 1.252 格，物理上不可能（坑 1）。
+3. **用"路长差"量路径抖不抖** —— 机器人在走，路长本来就该变。要量新旧两条路的**几何偏差**。
+4. **在 MC 里调走位细节**（上台阶/松键滑行）—— 底盘完全不同，只验接口和频率。
+5. **为了让 MC 的数字好看去改场景/挑视角** —— 判据是"换到真实相机/底盘上还成不成立"。
+6. **在 2.5D 走行图上模拟挖/放** —— 表达不了墙厚、天花板、悬空（坑 7）。
+7. **让 Baritone 的默认值替我们做决定** —— 它连 `allowParkour` 都默认关（坑 13）。
+8. **指望某个第三方排桥插件** —— `mineflayer-scaffold` 官方已标废弃，功能早被 pathfinder 覆盖（附录 B.3）。
+9. **在 1×1 柱列上做斜跳**（T0 实测）—— 站定起跳水平位移只有 **1.46 格**（1 格对角要 1.41），
+   240 组「起点×冲刺×yaw×侧向键」里只有 **3 组**能落在 1×1 的目标柱上，落点误差 **0.38 格**。
+   柱列斜跳是**精度跑酷**，不是通用能力：真要做也只在"有 2 格以上助跑"的地形里有意义。
+10. **用"往虚空里铺路"量放块能力**（T0 踩的坑）—— 会一次冒出几百个虚空格，把可达集撑爆、
+    结论还全是假的。放块必须按"块数预算"算，且只在可玩区内铺（见 T0 坑 1）。
+
+---
+
+## 10. 判据
+
+**三条硬的**
+
+1. **执行率**：规划出的 `Step` 在真服上被执行器完成的比例 ≥ 95%（3 次重试内），
+   且 `dig`/`place` 步骤的**清单能逐条对上**（规划说挖 3 块，执行就挖了那 3 块）
+2. **动作合法率**：`checkLegality` 逐步合法 **100%**（现在 17/18、14/15）
+3. **覆盖**：`mcslope` 陡坡必须能上去（现在上不去）；`mcgap` 3 格沟能过、4 格沟能搭桥
+
+**一条软的**
+
+4. 和 pathfinder 自己规划的路长比 **1.00 ± 0.05**（已达成，别踩坏）
+
+**做完之后**，这条链就是：**重建（与身体无关）→ 规划（与身体无关）→ 腿脚（每种身体一份）→ 执行（每种驱动一份）**。
+接真实底盘只需要写 `real/actions.mjs` + 一个 `speedCommand` 闭环 —— 重建和规划一行都不用动。
+
+---
+
+## 附录 A：市面怎么做
+
+### A.1 Baritone（Java，事实标准）
+
+| 项 | 做法 | 对我们的意义 |
+|---|---|---|
+| Movement 类型 | Traverse / Ascend / Descend / Diagonal / Pillar / Downward / **Parkour（2~4 格空）** / **ParkourPlace（跳 3 格空 + 空中放落点块）** / Fall | 动作集**不用发明**，照这张表定义就够了 |
+| 代价单位 | **tick**：走 1 格 4.63 / 冲刺 3.56 / 跳起 2.53 / **放一块 20**（可配，注释写"故意定高，为了让 bot 珍惜方块"） | 我们用**秒**（tick/20），真机也能用同一套口径 |
+| 挖 | `allowBreak = true`，把"挖穿"当成路径的一部分，按**当前工具**估 digTime，`blockBreakAdditionalPenalty = 2.0` | 挖是**一等公民**，不是补丁 |
+| 放 | `allowPlace = true`，含 sneak-back-bridging、pillaring；`acceptableThrowawayItems` 默认 泥土/圆石/下界岩/石头 | 放要**白名单** |
+| 技巧动作默认值 | 🔴 `allowParkour = **false**`、`allowParkourPlace = **false**`、`allowDiagonalAscend/Descend = **false**` | **最成熟的实现把技巧全关了** |
+| 长距离 | 分段规划 + 增量重算，"增量代价回退"挑这一段走哪 | **局部 3D + 全局 2.5D** 就是这个思路 |
+
+### A.2 mineflayer-pathfinder 2.4.5（执行侧就是它）
+
+`lib/movements.js::getNeighbors()` 的真实动作集（逐行读过）：
+
+| 动作 | 真实条件 | 常数 |
+|---|---|---|
+| 走（4 正交 + 4 对角） | 落点脚位/头位空、脚下实心；**对角只走不跳** | 1 / √2 |
+| 上 1 格 | `getMoveJumpUp`：脚位 +1，头位空；目标列脚下不是实心时**先放一块** | +1 |
+| 跳远 parkour | 正交 `d = 2..4`（**= 最多跨 3 格空**）；要求助跑格前方脚下不比现在高、`y+2` 空、不在水里 | — |
+| 掉落 | `maxDropDown = 4` | — |
+| 搭桥 / 垫脚 / 1×1 塔 | `getMoveForward` 里"前方脚下不是实心 → 放一块"；`getMoveUp` 里 tower | `placeCost = 1` |
+| 挖 | `canDig = true`，撞到就挖；`dontCreateFlow` / `dontMineUnderFallingBlock` 默认**开** | `digCost = 1` |
+| 方块预算 | `Move.remainingBlocks`，初值 = `countScaffoldingItems()`（`index.js:85`） | 搜索状态的一部分 |
+| 斜向跳 | **不存在** | — |
+| 门 / 梯子 | `canOpenDoors = false`（注释："会导致问题"）；`climbables` "currently unused" | 不实现 |
+
+**结论**：pathfinder 比以为的强 —— **挖、搭桥、垫脚、3 格 parkour 都有**。
+真正没有的是：**斜跳、4 格空、tick 级时序控制**。
+
+### A.3 三条能直接抄的结论
+
+1. **挖和放是一等公民，不是补丁**。两个成熟实现都把 break/place 算成路径的一部分、带独立代价。
+2. **技巧动作默认关**。Baritone 连 3 格 parkour 都默认 false。我们做之前先拿数据证明覆盖率。
+3. **代价要用时间（tick/秒），不是"格"**。不然"挖穿一堵石墙"和"绕 5 格"没法比。
+
+---
+
+## 附录 B：能接的现成轮子
+
+生态里能搜到十几个"mineflayer 插件"，但**大部分是十年前的东西或高层行为**。
+按"能不能增强动作集"分三档。
+
+### B.1 A 类：能直接接（已装 / 零成本）
+
+| 组件 | 版本 | 是什么 | 接进哪里 |
+|---|---|---|---|
+| 🔴 **`prismarine-physics`** | 1.11.1（已装） | **逐 tick 物理引擎**，`Physics(mcData, world)` + `PlayerState` + `simulatePlayer` | **`canDo()` 判定器**（T3） |
+| `mineflayer` 内置 | 4.39.0 | `bot.blockAt` / `bot.findBlock(s)` / `dig` / `placeBlock` / `creative` | 执行原语（已有） |
+| `pathfinder` 的 `Movements` | 2.4.5 | `class MyMoves extends Movements` 可覆写 `getNeighbors` | 只能扩**规划**，不能扩**执行**（它的 Move 执行器不认识新动作） |
+
+**`canDo()` 伪代码**：
+
+```js
+/** 动作可行性判定器（不是规划器，是"校验器"） */
+export function canDo(world, from, action, opts) {
+  // action = {kind:'jumpGap', dir:[1,0], gap:3, sprint:true}
+  const { Physics, PlayerState } = physicsFor(VERSION);
+  const p = fakePlayer(from);                       // 假玩家：position/velocity/yaw/attributes
+  const c = { forward:1, sprint:action.sprint, jump:false, ... };
+  for (let t = 0; t < MAX_TICKS; t++) {
+    if (t === action.jumpTick) c.jump = true;        // 起跳时机可以扫
+    physics.simulatePlayer(new PlayerState(p, c), world).apply(p);
+    if (落到目标格) return { ok:true, ticks:t, land:[p.entity.position] };
+    if (p.entity.position.y < from[1] - 5) break;    // 掉下去了
+  }
+  return { ok:false };
+}
+```
+
+三个用途，按价值排序：
+1. **校准 ActionSet**：`jumpGap` 几格、`maxDrop` 几格，用物理算，不靠"pathfinder 是这么写的"
+2. **生成执行序列**：斜跳/空中横移的 `{yaw, jumpTick, strafe}` 可以**搜索**出来（T5 唯一可行路径）
+3. **回归**：同一份 `world` + 同一串控制 → 永远同一个落点，可进单测
+
+⚠️ 只模拟**玩家物理**，不含服务器延迟、实体碰撞、反作弊。真服上仍需 `follow` 兜底。
+
+### B.2 B 类：值得花 1 小时验，但别直接依赖
+
+| 组件 | 版本 | 卖点 | 风险 |
+|---|---|---|---|
+| `@miner-org/mineflayer-baritone` | **4.7.0**（2026-11-27，活跃） | 带**自定义物理**（`@nxg-org/mineflayer-physics-util` + `useCustomPhysics`），声称支持 parkour / angled jumps | 个人第三方包，自承"复杂跑酷会卡住"；依赖 mineflayer 4.39.0（和我们一致）。**要验的是"它能不能落到指定的一格"** |
+| `mineflayer-statemachine` | — | 行为状态机 | 对**执行器编排**有用（T4），对动作集无用 |
+| `mineflayer-collectblock` | — | 高层任务（"去砍这片树"） | 是 task 不是 action，接不进 ActionSet |
+
+### B.3 C 类：别用（省时间）
+
+| 组件 | 为什么别用 |
+|---|---|
+| `mineflayer-scaffold` | 官方 README 第一行 **Depreciated, prefer mineflayer-pathfinder**。功能已被 pathfinder 的 `getMoveForward`（搭桥）+ `getMoveUp`（垫塔）覆盖 |
+| `mineflayer-blockfinder` | 2013 年的包，要 Python 2.5 + VC++ 2015 编译。**mineflayer 4.x 自带 `bot.findBlock`** |
+| `Altoclef` / `Baritone` | Java **客户端 mod**，要开着游戏、装 Fabric。无头 bot 接不了。只抄 TaskChain 思路（递归子任务） |
+
+### B.4 结论
+
+动作集只该加两个东西：**`canDo()` 判定器**（让每条边"算出来"而不是"抄过来"）+ **执行器**（T4）。
+其他插件要么不解决问题，要么在这条链上没有位置。
+
+---
+
+## 附录 C：来源
+
+- Baritone：`FEATURES.md`（分段规划 / 挖 / 放 / parkour / parkour place）、
+  `liquidbounce.net/docs/baritone/usage/settings`（默认值：`allowParkour=false`、`allowParkourPlace=false`、
+  `allowDiagonalAscend=false`、`blockPlacementPenalty=20`）、
+  DeepWiki `Movement Types`（`ActionCosts`：WALK 4.63 / SPRINT 3.56 / JUMP_UP 2.53 tick）。
+- mineflayer-pathfinder 2.4.5：本地 `drivers/mineflayer/node_modules/mineflayer-pathfinder/lib/movements.js`
+  （逐行读的，`getNeighbors` / `getMoveParkourForward` / `getMoveJumpUp` / `getMoveForward` / `index.js:85`）。
+- 物理：本地 `prismarine-physics 1.11.1` + `minecraft-data 3.119.0`（1.21.11），逐 tick 实测。
+- 跑酷：`mcpk.wiki`（最远跳 / 45° 斜跑）、萌娘百科「我的世界/跑酷」（FMM / 45 Strafe / Neo）。
+- 上游放置卡死：`levimc.org` 生态插件页的 pathfinder 补丁说明。
+- npm 元数据：`registry.npmjs.org/@miner-org/mineflayer-baritone`（4.7.0，2026-11-27）。
+
+---
+
+## 11. 交付记录：T0~T6 一次做完（2026-12-03）
+
+> 会话结束时状态：`node --test space3d/test/*.test.mjs` **107 条全绿**，
+> `regress.mjs` **6/6 逐位一致**。T4 的**真服**那一趟没跑（见下）。
+
+| 任务 | 状态 | 交付 | 验收数字 |
+|---|---|---|---|
+| T0 | ✅ | 三条测试道 + `parkour-census` + `action-probe` + `mc/fake.mjs` | 见 §1.2 |
+| T1 | ✅ | `plan/actions.mjs`（`grid8ActionSet`）+ `planner.mjs::astar` | 三条路 JSON **逐位一致**（去掉 `planMs`）；新增 `test/actions.test.mjs` |
+| T2 | ✅ | `plan/steps.mjs`（`toSteps`/`stepsToWaypoints`/直方图）+ `Navigator.plan.steps` + `mcpath.pathToSteps` | `stepsToWaypoints(toSteps(p))≡toWaypoints(p)` 单测逐位一致 |
+| T3 | ✅ | `mc/actions.mjs`（`mcNeighbors`/`digTimeS`/`planMcSteps`）+ `mc/canDo.mjs` + `mc/blockworld.mjs` + `tools/mc-actions-bench.mjs` | 陡坡挖 3 块、4/5 格沟放 3 块、合法率 100%、长度比 **1.02 / 1.04** |
+| T4 | ⚠️ 代码完成 | `mc/exec.mjs` + child 的 `followPath`/`digAt`/`placeAt` + `tools/mc-steps-run.mjs` | 离线 6 条单测（重试/拉黑/可见失败）；**真服未跑** |
+| T5 | ✅ | `out/diag-census.json` | **判砍**（理由见文件里的 `reason`） |
+| T6 | ✅ | `robot/real/actions.mjs`（`diffDriveActionSet`）+ `plan-demo --actions` | 0.3 m 台阶：grid8 过、diffdrive 不过（单测） |
+
+### 11.1 和原文计划不一样的地方（都是实测逼出来的）
+
+1. **T1 的 `costS` 没改成秒**。真改成秒要乘 `1/speed`，A\* 的浮点顺序一变，"三条路逐位一致"
+   就做不到（而那是 T1 唯一的验收标准）。折中：A\* 仍用原单位，`Step.costS` 用
+   `spec.speed` 换算成秒（MC 那边直接算秒）。等底盘速度标定完再统一。
+2. **T2 的 `mcroom5` 是平地**：18 个航点只落在 **5 个不同脚位**上（4 步，全 walk）。
+   原文猜的"16 walk + 1 stepUp + 1 drop"不成立 —— `stepUp`/`drop` 的覆盖在 `mcstairs`
+   （14 个脚位 → 13 步：walk 12 + stepUp 1）。验收改成"能反推、分布与地形一致"。
+3. **`checkLegality` 加了 `allowJump`（默认关）**：不开的话每条 `jumpGap` 都会被判失败。
+   默认关是为了不改变历史数字（`17/18`、`14/15` 那两组）。
+4. **T3 发现一个比"绕路"更省的做法**：4 格沟先**放 1 块**缩短成 3 格沟再冲刺跳。
+   所以 4/5 格沟只花了 **3 块**而不是 9 块。合法（助跑距离够），但执行器必须真的
+   先把那块放下去 —— `runSteps` 里 `place` 步就是"先放块、再走到那一格"。
+5. **T6 的"路长应该变长"在现有数据上不成立**：`trajopen`/`mcstairs` 的走行图地面高度是连续的
+   （相邻格高差 ≤ 0.02 m），根本没有 0.15~0.62 m 的台阶可挡。所以两份 ActionSet 给出同一条路。
+   真正的差别用单测证明（合成 0.3 m 台阶：grid8 过、diffdrive 不过）。
+6. **T4 没跑真服**。`mc-steps-run.mjs` 的填场景/给装备/传送/执行全写完了，但当天没起服务器。
+   第一次跑之前请先看 §7.3 的坑（`--res`、`scaffoldingBlocks` 只认泥土/圆石）。
+
+### 11.2 T4 真服验收结果（2026-12-03 17:35，MC 1.21.11 本地服，生存模式）
+
+| 场景 | 结果 | 步 | 挖/放 | 终点误差 | 用时 / 规划 |
+|---|---|---|---|---|---|
+| `mcslope` → 陡坡顶 | ✅ 全部完成 | 7 | 挖 `18,107,0` `20,109,0` `22,111,0`（和清单逐条一致） | **0.52 m** | 11.1 s / 6.8 s（×1.64） |
+| `mcgap` → 5格沟对岸 | ✅ 全部完成 | 10 | 放 `18,106,0` `28,106,0` `29,106,0`（和清单一致） | **0.56 m** | 8.3 s / 9.0 s（×0.92） |
+
+`mcslope` 的实际动作序列：`walk → dig → stepUp → dig → stepUp → dig → stepUp`
+—— 正是"dh=2 只能挖"的物理结论在真服上的复现；
+`mcgap` 是 `jumpGap(3格) → place(1块把4格沟缩成3格) → jumpGap → place ×2 → jumpGap`，
+也验证了 §11.1 第 4 条那个"3 块过 4/5 格沟"的解法在真服上成立。
+
+**首次跑踩的 4 个坑（都已修，别人复制这条链时会遇到）**
+
+1. 🔴 **主进程有独立动作白名单**（`src/drivers/mineflayer/index.js::SUPPORTED_ACTIONS`）：
+   child 里实现了 `followPath`，主进程不认识照样拒。加动作要改**两处**。
+2. 🔴 **`/tp` 必须在 bot 连服之后**：人不在服务器里，`/tp` 被静默丢掉，bot 站在世界出生点。
+3. 🔴 **`bot.dig` 不自动换工具**（用的是 `heldItem`）：空手挖石头 7.5 s > deadline 6 s，
+   每次都超时。`digAt` 现在先按 `args.item` 换手。
+4. 🔴 **三条测试道在同一个世界里重叠**（都是 z=-1..1 的走廊），所以加了 `--clear` 先清空包围盒。
+   ⚠️ 这个 clear 会**吃掉别人的建筑**：`mcroom5` 的房间（x -6..10, y 100..104）就被削掉了一块，
+   已用 `data/mcroom5/world.json` 的 331 块原样补回（抽查地板仍是石头类）。
+   **以后在别人的世界上跑之前先看一眼 bbox 打印。**
+
+**还没做的**：`mcroom5` 那条回归（`Step[]` 执行 vs 现在的 `goto` 串行、终点偏差 ≤ 0.6 m）——
+`mc-steps-run` 目前只吃 `--layout`，走重建链（重建→走行图→规划→航点→脚位→Step）的那条入口还没写。
+
+### 11.3 T4 第三条（mcroom5 回归）✅ + 一次"去叠层"清理
+
+| 场景 | 结果 | 步 | 终点误差 | 用时 / 规划 |
+|---|---|---|---|---|
+| `mcroom5` → 第 20 帧 | ✅ 全部完成 | 4 步（合并成 1 次 `followPath`） | **0.59 m**（判据 ≤ 0.6） | 1.4 s / 0.86 s |
+
+**清理掉的三处"补丁叠补丁"**（都是同一件事写了两遍，早晚会漂）
+
+1. **动作规则两份 → 一份**：T0 普查里手写了一份 `edgesAt`，T3 又写了 `mcNeighbors`。
+   现在只有 `mcNeighbors`；分级可达搬到 `mc/reach.mjs`（薄壳，只做 BFS + 块预算）。
+   验证：三条道的可达格数**逐位不变**（54/54/87/54/54、27/45/45/81/45、6/6/6/123/123），
+   只有动作名统一了（`digStep→dig`、`bridge→place`）。
+2. **测试不再 import 工具**：`test/parkour.test.mjs` 原来从 `tools/parkour-census.mjs` 引，
+   而工具文件顶层就是 CLI —— import 一次就顺手跑一遍普查、写 `out/*.json`。
+   现在库都在 `mc/` 下，测试只跑自己被点的那几条。
+3. **重建链两份 → 一份**：`mc-plan-precheck` 里的"深度→TSDF→走行图→规划"抽到
+   `mc/sceneplan.mjs`，实跑入口（`--scene`）复用同一份。precheck 的输出一字未变
+   （5.389 m / 18 航点 / 17-18 合法 / 1 条 diagonal-corner）。
+
+**`--clear` 加了守卫**：清空区域会先和 `data/*/world.json` 的包围盒比对，撞上就**直接拒**
+（`--force-clear 1` 才硬来）。教训是 11.2 第 4 条那次把 mcroom5 的墙削掉了。
+
+**仍然保留的两个"开关"（故意留的，不是叠层）**
+- `checkLegality` 的 `allowJump`：默认 **false**，因为历史数字（17/18、14/15）是按"只走不跳"算的。
+- `bridge` 只允许在 `reach()` 的 `zone` 内铺：这是**搜索范围**，不是动作规则，所以放在 reach 不在 mcNeighbors。

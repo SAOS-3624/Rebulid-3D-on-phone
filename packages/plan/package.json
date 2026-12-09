@@ -1,0 +1,20 @@
+{
+  "name": "@dsh/plan",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "路径规划：走行图 → A*（带贴墙代价）→ 航点/步骤 → 小地图 → 导航循环 → 内环伺服。腿脚（ActionSet）可换，规划器不认识游戏。",
+  "exports": {
+    ".": "./planner.mjs",
+    "./walkmap": "./walkmap.js",
+    "./planner": "./planner.mjs",
+    "./minimap": "./minimap.mjs",
+    "./navloop": "./navloop.mjs",
+    "./actions": "./plan/actions.mjs",
+    "./steps": "./plan/steps.mjs",
+    "./walkplan": "./steps/walkplan.mjs",
+    "./servo": "./servo/servo.mjs",
+    "./agent-state": "./servo/agent-state.mjs",
+    "./safety": "./servo/safety.mjs"
+  }
+}

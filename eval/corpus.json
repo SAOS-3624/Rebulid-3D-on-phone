@@ -1,0 +1,86 @@
+{
+  "note": "真实素材的切法。mp4 不进仓库（一两百 MB），留下的是『哪段、从第几秒、切多久、事件在第几秒』。换机器改 sourceRoot 即可重切。",
+  "sourceRoot": "D:/Record Vedio",
+  "fps": 12,
+  "size": "800x450",
+  "normal": [
+    {
+      "id": "mc-1101-0714",
+      "src": "2026-11-01 07-14-31.mp4",
+      "startSec": 0,
+      "durSec": 545,
+      "note": "MC 全屏。采矿、打怪、开背包，玩家一直在操作 —— 这是「最难」的一档，不是待机空镜",
+      "scene": "mc-1101"
+    },
+    {
+      "id": "mc-0922-1347",
+      "src": "2026-09-22 13-47-06.mp4",
+      "startSec": 0,
+      "durSec": 62,
+      "note": "MC 全屏，俯视地形，走动",
+      "scene": "mc-0922"
+    },
+    {
+      "id": "mc-0924-1114",
+      "src": "2026-09-24 11-14-45.mp4",
+      "startSec": 0,
+      "durSec": 39,
+      "note": "MC 全屏，同上",
+      "scene": "mc-0924"
+    },
+    {
+      "id": "mc-0924-1200",
+      "src": "2026-09-24 12-00-24.mp4",
+      "startSec": 0,
+      "durSec": 85,
+      "note": "MC 全屏，同上",
+      "scene": "mc-0924"
+    }
+  ],
+  "events": [
+    {
+      "file": "D:/deepseek/3-Life/footage/events.mp4",
+      "note": "同一段 10 分钟录屏里的 7 件事；时刻由 find-events.mjs 自动切段 + 人工前后帧确认",
+      "events": [
+        {
+          "atSec": 104.8,
+          "kind": "place",
+          "note": "右侧出现橙黄色物体（火把/旗）"
+        },
+        {
+          "atSec": 282.3,
+          "kind": "mob",
+          "note": "栅栏后出现村民"
+        },
+        {
+          "atSec": 402.8,
+          "kind": "place",
+          "note": "草地上出现箱子"
+        },
+        {
+          "atSec": 583.3,
+          "kind": "mob",
+          "note": "草地出现粉色猪"
+        },
+        {
+          "atSec": 197.6,
+          "kind": "ui",
+          "expect": "hud",
+          "note": "背包关闭"
+        },
+        {
+          "atSec": 257.6,
+          "kind": "ui",
+          "expect": "hud",
+          "note": "背包打开"
+        },
+        {
+          "atSec": 433.8,
+          "kind": "ui",
+          "expect": "hud",
+          "note": "背包关闭"
+        }
+      ]
+    }
+  ]
+}

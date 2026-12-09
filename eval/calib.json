@@ -1,0 +1,18 @@
+{
+  "generatedAt": "2026-11-27T05:48:33.457Z",
+  "minutes": 30,
+  "files": [
+    "base.mp4",
+    "field.mp4",
+    "night.mp4"
+  ],
+  "samples": 46,
+  "novelty": {
+    "median": 0.0137,
+    "p99": 0.1786,
+    "p995": 0.1786,
+    "max": 0.1786
+  },
+  "recommended": 0.1786,
+  "note": "novelThreshold 取 p99.5：比 99.5% 的常态都新才算事件"
+}

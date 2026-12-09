@@ -1,0 +1,161 @@
+{
+ "_case": "room-sgm320-c",
+ "_why": "守 SGM 前端：双基线共识检验、census 窗口、唯一性约束（改 sgm-extra/depthsrc 先看它）",
+ "_cmd": "--scene room {\"depth\":\"sgm\",\"res\":320,\"consensus\":true}",
+ "stats": {
+  "scene": "room",
+  "source": "sgm",
+  "res": 320,
+  "stride": 1,
+  "views": 20,
+  "pose": {
+   "spec": {
+    "yawBias": 0,
+    "pitchBias": 0,
+    "yawPerM": 0,
+    "scalePct": 0,
+    "yawStep": 0,
+    "pitchStep": 0,
+    "posStepPct": 0,
+    "posStepM": 0,
+    "jitterDeg": 0,
+    "jitterM": 0,
+    "fieldDeg": 0,
+    "fieldM": 0,
+    "fieldWave": 12,
+    "seed": 20261201
+   },
+   "drift": null,
+   "rectify": false
+  },
+  "twopass": null,
+  "consensus": {
+   "agree": 360608,
+   "one": 477235,
+   "bad": 47820
+  },
+  "mask": {
+   "src": "none"
+  },
+  "tsdf": {
+   "blocks": 143,
+   "cap": 512,
+   "mib": 6,
+   "evictedWindow": 0,
+   "evictedLRU": 0,
+   "rays": 610351,
+   "updates": 10054295
+  },
+  "mesh": {
+   "nv": 22277,
+   "nq": 19719,
+   "area": 156.72
+  },
+  "accuracy": {
+   "med": 0.0165,
+   "p90": 0.1,
+   "p99": 0.4466,
+   "mean": 0.0465,
+   "bad5": 5430,
+   "bad10": 2212,
+   "ghost": 1951,
+   "insideSolid": 12000,
+   "n": 22277,
+   "aligned": null
+  },
+  "align": null,
+  "coverage": {
+   "gtSamples": 73609,
+   "visible": 35025,
+   "covered": 27189,
+   "ratio": 0.776,
+   "by": {
+    "up": [
+     5560,
+     8634
+    ],
+    "down": [
+     8348,
+     9327
+    ],
+    "side": [
+     13281,
+     17064
+    ]
+   }
+  },
+  "occupancy": {
+   "nNear": 303,
+   "nFree": 7354,
+   "nOcc": 3608,
+   "freePrecision": 0.698667391895567,
+   "occPrecision": 0.9162971175166297,
+   "nearResolved": 0.33003300330033003,
+   "nearBlocked": 0,
+   "nearUnknown": 0.66996699669967,
+   "nearFreeShare": 0.33003300330033003,
+   "bands": [
+    {
+     "lo": 0,
+     "hi": 4,
+     "free": 7324,
+     "freeP": 0.6997542326597488,
+     "occ": 2974,
+     "occP": 0.9310692669804976
+    },
+    {
+     "lo": 4,
+     "hi": 8,
+     "free": 30,
+     "freeP": 0.43333333333333335,
+     "occ": 632,
+     "occP": 0.8496835443037974
+    },
+    {
+     "lo": 8,
+     "hi": 12,
+     "free": 0,
+     "freeP": null,
+     "occ": 2,
+     "occP": 0
+    },
+    {
+     "lo": 12,
+     "hi": 16,
+     "free": 0,
+     "freeP": null,
+     "occ": 0,
+     "occP": null
+    }
+   ],
+   "grid": {
+    "cell": 0.25,
+    "chunks": 32,
+    "touchedCells": 11880,
+    "mib": 0.13,
+    "rays": 38081,
+    "marks": 549121
+   }
+  },
+  "walkmap": {
+   "cells": 18705,
+   "walkable": 3715,
+   "floorPts": 3029,
+   "ceilPts": 5235,
+   "comp": {
+    "n": 52,
+    "startCells": 1559,
+    "bigCells": 1559,
+    "seed": null
+   },
+   "astar": {
+    "length": 6.95,
+    "componentCells": 1559,
+    "bigCells": 1559,
+    "goalMiss": 3.98,
+    "straight": 8.5,
+    "startMiss": 0
+   }
+  }
+ }
+}

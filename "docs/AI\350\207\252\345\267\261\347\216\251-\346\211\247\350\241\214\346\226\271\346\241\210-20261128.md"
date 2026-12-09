@@ -1,0 +1,287 @@
+# AI 自己玩 · 执行方案（2026-11-28）
+
+> ⚠️ **12:00 已按用户的三条修正改道，实际落地看 [`ACT-用法.md`](ACT-用法.md)。**
+> 改了什么：
+> 1. **不模拟键鼠**。改成协议级（mineflayer）——AI 是个独立玩家 `dsh`，`turn 60` 就是真的 60°，
+>    不用标定、不用管焦点、还能读世界状态。**"怎么实现无所谓，只要能操控"**。
+> 2. **先不上 DSH 插件**。改成一条命令 `node apps/mc-now/act.mjs --mc auto --do "turn 60; walk 3"`，
+>    在 WorkBuddy 里就能跑通；插件是后面的事。
+> 3. **话先进气泡**（`say` 只进悬浮窗，不打进游戏聊天）。
+>
+> 下面这份仍然有效的部分：§1 的"断在哪"（两条）、§2 的唤醒框与背压设计（做插件时照这个来）、
+> §3.4 两条驱动的对比。**已经作废的**：§3.2/§3.3 的像素/毫秒换算（那是键鼠路线才需要的）、
+> §8 的三条待拍板。
+
+> 状态：**待审核，一行代码没改**。
+> 前置：`docs/P1-P4-ACTIONS.md`（驱动已验）、`docs/HANDOFF-MACRO-20261127.md`（架构分层）。
+
+---
+
+## 0. 先认三个错
+
+| # | 我上一轮怎么理解的 | 实际 |
+|---|---|---|
+| 1 | 问过"宏在跑时 AI 能不能抢键盘" | **AI 只选宏，宏负责按键**（你的原话）。队列本来就串行，不存在抢 |
+| 2 | 以为"图给 AI"是给内嵌 brain | 你要的是**给会话里的 AI**（正在跟你说话的那个）。两回事，本方案分开 |
+| 3 | 问了"谁下指令" | 蠢问题。**AI 自己下**，人只在被叫到时说话 |
+
+---
+
+## 1. 断在哪（代码级，两条不是一条）
+
+| # | 断点 | 证据 | 现象 |
+|---|---|---|---|
+| **1** | **出口断**：动作完成的图只回灌给**内嵌 brain** | `apps/mc-now/main.mjs:300-309` → `writeSheet()` → `runner.handleEvent()`（`runner.js:203`）→ 走 `pickAction` / `brain.decide`，全在同一个 node 进程里 | 图落到 `out/watch/*.png` 了，会话里的 AI **一张都看不到** |
+| **2** | **入口断**：没有任何"从外面塞一条宏进来"的通道 | `apps/mc-now/main.mjs:203` 是唯一入口，参数只能来自 `pickAction` | AI 想说"往左走 2 米"，**没有地方说** |
+| **3** | 附加：`dsh-play-now` 压根**不是 DSH 插件** | 没有 `dsh.plugin.json`，`main` 指向 `pipeline.js` | 宿主不认识它，没有工具可调 |
+
+所以"把断的接上"= **给这张图一个出口、给这条意图一个入口**。这正好是你要的"中间载体"。
+
+---
+
+## 2. 载体：唤醒框（照 see-now 的文本框做）
+
+### 2.1 为什么必须自己做文本框
+
+`dsh-watch-together/src/chat-store.js:12` 有实测记录：
+
+> 阻塞等待期间，**宿主的输入框不能实时把话送到模型手里**。用户 03:05:35 发的消息，
+> 写进会话文件时排在我 03:05:52 那条回复**之后**——事后补写。42 秒的文件监控里一个字节都没长。
+> 而我们自己 append 的 jsonl **写盘即时**，阻塞循环每 500ms 读一次就能看见。
+
+所以：
+
+| 件 | 用什么 | 说明 |
+|---|---|---|
+| **壳**（窗口 + 输入框 + 气泡） | `dsh-watch-together/examples/floating-chat/window.py` | **复用，不重写**。see-now 已经这么干了（`window.js` 按候选链找它） |
+| **管**（消息流） | `chat.jsonl`，一行 `{role,text,at}` | `role:user` = 用户说的；`role:assistant` = AI 的 `say`（进气泡） |
+| **节拍** | 工具调用阻塞 + 500ms 轮询 | 和 `see_now({action:"watch"})` 一个形态 |
+
+### 2.2 三路唤醒信号
+
+| 信号 | 来源 | 优先级 | 返回时机 |
+|---|---|---|---|
+| `user_text` | `chat.jsonl` 新增 `role:user` | **最高** | **立刻**返回，画面没变也返回 |
+| `action_done` | 宏跑完（`driver.run` 返回的同一刻） | 中 | 立刻返回，附"做之前 / 做完"两格图 |
+| `frame_changed` | `gate` 检测到画面变了 | 低 | 返回，但受既有 4s 同位置冷却 |
+| `timeout` | 到 `budgetMs` 还没等到 | — | 也返回，附一张"现在"的图（循环不能死在这儿） |
+
+### 2.3 不堆叠 —— 你点名的那条，做成状态机
+
+只有两个状态：**等**（工具调用挂着）和 **想**（工具已返回、下一次还没开始）。
+
+| 信号 | AI 在**等** | AI 在**想** |
+|---|---|---|
+| `user_text` | **立刻返回**（打断这次等待） | **留着**，下次调用第一个带上 |
+| `action_done` | 返回 | 不可能发生（没动作在跑） |
+| `frame_changed` | 返回（冷却中则忽略） | **直接丢掉**，记 `dropped_by_busy` |
+| `timeout` | 返回 | — |
+
+三条硬规则：
+
+1. **单槽 latest-wins**：同类信号只留最新一条。不排队 = 不会堆。
+2. **想的时候只收文字**：画面变化一律丢，且计数（收尾打 `dropped_by_busy: N`，长期应该 > 0——说明背压真的在工作）。
+3. **任何信号都不许"主动发起"一次工具调用**。模型是拉模式：没人调，就没人动。
+   这条是 P4 踩出来的（`say` 做完→出图→又进选择器，40 秒刷 2600 条）。
+
+---
+
+## 3. 宏与参数（核心）
+
+### 3.1 AI 只需要填 5 个数
+
+| 参数 | 单位 | 范围 | 例子 |
+|---|---|---|---|
+| `deg` | 度 | −180 ~ 180 | 转 60 度 |
+| `m` | 米 | −20 ~ 20 | 走 3 米 |
+| `sec` | 秒 | 0.1 ~ 10 | 按住 2 秒 |
+| `n` | 次 | 1 ~ 64 | 挖 3 个 |
+| `key` | 键名 | 单个字符 / `space` 等 | `w` |
+
+**不出现像素、毫秒、VK 码**。这三个只在 `src/macros/` 里出现。
+
+### 3.2 「转 60 度」= 多少像素
+
+MC 的换算（1.8 ~ 1.21 一致，`MouseHandler.turnPlayer`）：
+
+```
+f = 0.6 × sensitivity + 0.2
+degPerPixel = 0.15 × f³
+pixels = deg / degPerPixel
+```
+
+| 游戏内灵敏度 | 每像素 | 转 60° | 转 90° |
+|---|---|---|---|
+| 0.25（25%） | 0.0515° | 1165 px | 1748 px |
+| **0.50（默认 100%）** | **0.15°** | **400 px** | **600 px** |
+| 0.75 | 0.342° | 176 px | 264 px |
+| 1.00（200%） | 0.614° | 98 px | 146 px |
+
+默认走 0.50 那一行。灵敏度动过就改 `calib.json` 一个数，宏不用动。
+
+### 3.3 「走 3 米」= 按住几毫秒
+
+| 姿态 | 速度 | 3 米要按 |
+|---|---|---|
+| 走（默认） | 4.317 m/s | **695 ms** |
+| 疾跑（双击 W / Ctrl） | 5.612 m/s | 535 ms |
+| 潜行 | 1.295 m/s | 2317 ms |
+| 飞行（创造） | 10.9 m/s | 275 ms |
+
+⚠️ 开环误差：起步加速 +80ms、撞墙/上坡会少走、下坡会多走。**±15%**。
+所以 `walk` 返回时要带"实际走了大概多少"——这个数只能来自下一步的图或坐标。
+
+### 3.4 两条驱动，参数语义一样，精度不一样
+
+| | `keyboard`（主） | `mineflayer`（精确模式） |
+|---|---|---|
+| AI 是谁 | **屏幕里那个角色**（你的角色） | 一个独立玩家 `dsh`（联机进来） |
+| 图从哪来 | 抓游戏窗口 = 它自己看到的 | 抓窗口是**你的视角**，不是它的 |
+| 转 60° | 400 px 鼠标位移，误差 ±3% | `bot.look(yaw±60°)`，误差 <0.1° |
+| 走 3 米 | 按住 W 695ms，误差 ±15% | 沿朝向 goto，误差 <0.1 格 |
+| 读状态 | 只能看图 | 位置/朝向/血/背包/周围实体，全知道 |
+| 代价 | 无（不用开 LAN） | 每次进游戏要「对局域网开放」 |
+
+**主键盘**：你的图就是这条路（待机→抓屏→变动识别），且不用你多做什么。
+**mineflayer 留作"要精确数字时"的开关**，`--driver mineflayer` 一换就行，宏和参数一个字不改。
+
+### 3.5 宏清单
+
+**原语（`requires: ["input"]`，两个驱动都认）**
+
+| 宏 | 参数 | 干什么 |
+|---|---|---|
+| `turn` | `deg` | 转视角（正=右） |
+| `look` | `deg` | 抬头/低头（正=上） |
+| `walk` | `m` | 前/后走（负=后退） |
+| `strafe` | `m` | 左右平移 |
+| `jump` | `n` | 跳 n 下 |
+| `hold` | `key`/`sec` | 按住某个键 |
+| `press` | `key`/`n` | 点按 |
+| `stop` | — | 全松手（刹车） |
+
+**复合（`requires: ["world"]`，只有 mineflayer 有）**
+
+`come` / `follow` / `dig` / `place` / `attack` / `eat` / `goto(x,y,z)`
+
+### 3.6 标定（一次，落 `~/.dsh/play-now/calib.json`）
+
+```json
+{ "degPerPx": 0.15, "mPerSec": 4.317, "sprint": 5.612, "sneak": 1.295,
+  "at": "2026-11-28T12:00:00Z", "note": "MC 默认灵敏度 0.50" }
+```
+
+标定怎么做（不用你算）：跑 `turn 180` 两次 → AI 看图判断"回到原朝向没有" → 不对就按比例改一个数。
+`walk` 同理（走 5 米看画面里的参照物 / 有 mineflayer 就读坐标）。
+
+---
+
+## 4. 工具契约（照 see-now 那个形状写）
+
+```js
+play_now({
+  // 必填：干什么
+  action: "wait" | "turn" | "walk" | "strafe" | "look"
+        | "jump" | "hold" | "press" | "stop"
+        | "come" | "follow" | "dig" | "attack",
+  // 参数：只用 §3.1 那 5 个数
+  deg, m, sec, n, key,
+  // 说话（进悬浮窗气泡；mineflayer 模式下同时进游戏聊天）
+  say: "往左边走走看",
+  // 这次最多挂多久
+  budgetMs: 15000,
+})
+```
+
+返回（`render` 出 attachment，和 `see_now` 一模一样）：
+
+```js
+{
+  text: "走完 3 米，现在站在楼梯口。右边 4 格有东西在动。",
+  images: [<attachment>],          // 动作前后两格 / 或 `现在`一格
+  meta: {
+    why: "action_done",            // user_text | frame_changed | timeout
+    waitedMs: 1180,
+    dropped: 3,                    // 这次等待里丢掉的画面变动
+    calib: { degPerPx: 0.15 },     // 用的哪套标定
+  }
+}
+```
+
+- `timeoutMs: 900_000`（同 see-now，避免宿主把它掐了）
+- `isConcurrencySafe: false`（只有一个抓屏进程）
+
+---
+
+## 5. 架构与改动
+
+```
+DSH 宿主进程
+ └─ dsh-play-now 插件（新增）
+     ├─ tool  play_now            ← AI 唯一的入口
+     ├─ hub   唤醒框（三路信号 + 背压状态机）  ← 可单测，无 IO
+     ├─ 悬浮窗（spawn window.py，复用陪看那份）
+     └─ chat.jsonl 轮询（500ms）
+           │  本机 HTTP：POST /run · GET /next（长轮询）· GET /shot · GET /status · POST /stop
+           ▼
+     PlayNow 后端（spawn 出来的子进程，崩了不影响宿主）
+     ├─ 抓屏循环（ffmpeg gdigrab）→ gate 检测 → 出图
+     ├─ 宏参数解释（deg→px、m→ms）← 新增 src/macros/
+     ├─ 队列 + safety + actions.jsonl（现有）
+     └─ keyboard driver（host.ps1）/ mineflayer driver（现有）
+```
+
+| 文件 | 动作 | 内容 |
+|---|---|---|
+| `dsh.plugin.json` | 新增 | 声明 inject: `sessionController` / `tools` / `attachments` / `window` |
+| `src/plugin/index.js` | 新增 | 注册工具、拼返回值、管子进程生命周期 |
+| `src/plugin/tool-spec.js` | 新增 | 契约（文案单独一处，参数别散） |
+| `src/plugin/hub.js` | 新增 | **背压状态机**（纯函数，可单测，不碰 IO） |
+| `src/plugin/box.js` | 新增 | 悬浮窗 + chat.jsonl 读写（照抄 watch-together 那套候选链） |
+| `src/serve.js` | 新增 | HTTP：`/run` `/next` `/shot` `/status` `/stop` |
+| `src/macros/parse.js` | 新增 | `deg→px`、`m→ms`、参数夹取（照 `params.js` 口径） |
+| `src/macros/calib.js` | 新增 | 标定表读/写/默认值 |
+| `actions/minecraft.json` | 扩 | `turn` `walk` `strafe` `look` `hold` `press` |
+| `apps/mc-now/main.mjs` | 改 | 加 `--serve`；`onActionEnd` 多推一路给 hub（**原内嵌 brain 那条不动**） |
+| `src/drivers/keyboard/index.js` | 改 | `exec()` 加 `turn`/`walk`/`strafe`/`look`（换算走 `macros/parse`） |
+| `src/drivers/mineflayer/index.js` | 改 | 加 `turn`/`walk`（走 `bot.look` / goto） |
+| `test/` | 新增 | 约 40 条（hub 状态机 12、参数换算 10、HTTP 8、契约 5、回归 5） |
+
+**不动的东西**：`queue.js` / `safety.js` / `catalog.js` / `pick.js` / `brain/` / 四道闸 / `actions.jsonl` 格式。
+内嵌 brain 那条回路保留（无人值守时用），只是默认关（`--brain off`）。
+
+---
+
+## 6. 分阶段（每阶段一个 go/no-go）
+
+| 阶段 | 做什么 | 判据（数字） |
+|---|---|---|
+| **P0** 半天 | `dsh.plugin.json` + `play_now` 空跑：`{action:"wait"}` 返回一张图 | 宿主里调得到；图出现在会话里；`GET /status` 能看到 driver 和标定 |
+| **P1** 1 天 | 宏层 `turn/walk/look/jump` + keyboard 开环 | `turn 180` 连做 4 次回到原朝向（AI 看图判，±15°）；`walk 5m` 用 mineflayer 读坐标验 **±15%** |
+| **P2** 1 天 | mineflayer 精确模式 | `turn 60` 误差 **<1°**；`walk 3m` 误差 **<0.2 格**；`come` 到人身边 <8 格 |
+| **P3** 1 天 | 唤醒框三路 + 背压 | 用户打字 **0 丢失**、30ms 内返回；思考期画面变动全进 `dropped_by_busy`、一次都不排队 |
+| **P4** 1 天 | 真跑：AI 自己玩 10 分钟 | 不崩、不卡死、不自己喂自己（`chain` 每分钟 ≤12）；焦点切走 **0 次错投**；token 记账 |
+
+P0 没过不许碰 P1。P3 不过，P4 的数字一律不算（没有背压就没有可信的循环）。
+
+---
+
+## 7. 风险（按"会不会毁掉一盘"排）
+
+| # | 风险 | 怎么防 |
+|---|---|---|
+| 1 | **SendInput 的鼠标位移可能进不了 MC 的 raw input**（GLFW 用 `WM_INPUT`，注入事件可能没有 `lLastX`） | **P1 第一个 30 分钟就验**。不认 → 关掉 MC「原始输入」选项，或退回光标移动法 |
+| 2 | 走着走着撞墙，`walk 3m` 只走了 1 米，AI 以为到了 | 返回值里 `walk` **必须**带"没把握"标记（`approx:true`），下次动作前先出图确认 |
+| 3 | 独占全屏抓黑屏 | 已知（坑 #6）。启动时检测：图全黑就提示"切窗口化" |
+| 4 | 用户打字时游戏在全屏 → 悬浮窗被压住看不见 | 悬浮窗置顶 + 提示"游戏请用无边框窗口" |
+| 5 | 聊天气泡和游戏聊天打架（`say` 走键盘要按 T） | keyboard 模式**默认不进游戏聊天**，只进悬浮窗；mineflayer 模式才 `bot.chat` |
+| 6 | AI 转圈不干活（一直 `wait`） | `chain` 计数 + 收尾统计 `idle_loops`；超过就强制出图并提示"要不要动手" |
+
+---
+
+## 8. 要你拍板的（三条，拍完就开工）
+
+1. **主驱动**：先做 `keyboard`（操作你屏幕上那个角色，不用开 LAN）—— 我推荐这条，因为图和键鼠都是现成的。
+   还是先做 `mineflayer`（独立玩家 `dsh`，数字准，但每次要「对局域网开放」）？
+2. **窗口名**：keyboard 模式要一个窗口标题正则（会注入错窗口就完了）。是 `Minecraft` 还是 HMCL 那个窗口标题？
+3. **要不要进游戏聊天**：AI 说的话只进悬浮窗气泡，还是也打进游戏聊天（按 T 打字，会短暂抢键盘）？

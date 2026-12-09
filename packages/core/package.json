@@ -1,0 +1,26 @@
+{
+  "name": "@dsh/core",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "通用栈：抓帧、帧管线、出图装箱、LLM 大脑、窗口/阻塞状态机。任何游戏都能用 —— 所以它一个项目都不许 import。",
+  "exports": {
+    ".": "./pipeline.js",
+    "./shot": "./shot.js",
+    "./pipeline": "./pipeline.js",
+    "./sheet": "./sheet.js",
+    "./layout": "./layout.js",
+    "./overlay": "./overlay.js",
+    "./novelty": "./novelty.js",
+    "./window": "./window.js",
+    "./hub": "./hub.js",
+    "./pick": "./pick.js",
+    "./params": "./params.js",
+    "./frames": "./frames/pipeline.js",
+    "./frames/compose": "./frames/compose.js",
+    "./brain": "./brain/index.js",
+    "./brain/client": "./brain/client.js",
+    "./gate": "./gate/track.js",
+    "./game/adapter": "./game/adapter.mjs"
+  }
+}

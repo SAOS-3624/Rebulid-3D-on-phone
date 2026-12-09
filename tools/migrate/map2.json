@@ -1,0 +1,60 @@
+{
+  "moves": [
+    {
+      "from": "space3d/tools/sgbm_worker.py",
+      "to": "packages/vision/tools/sgbm_worker.py"
+    },
+    {
+      "from": "space3d/tools/yolo_worker.py",
+      "to": "packages/vision/tools/yolo_worker.py"
+    },
+    {
+      "from": "space3d/tools/ground_worker.py",
+      "to": "packages/vision/tools/ground_worker.py"
+    },
+    {
+      "from": "space3d/tools/train_ground.py",
+      "to": "packages/vision/tools/train_ground.py"
+    },
+    {
+      "from": "space3d/tools/gen_scenes.py",
+      "to": "packages/vision/tools/gen_scenes.py"
+    },
+    {
+      "from": "space3d/tools/regen_gray.py",
+      "to": "packages/vision/tools/regen_gray.py"
+    },
+    {
+      "from": "space3d/tools/scanner-template.html",
+      "to": "packages/vision/tools/scanner-template.html"
+    },
+    {
+      "from": "space3d/tools/viewer-template.html",
+      "to": "packages/vision/tools/viewer-template.html"
+    },
+    {
+      "from": "space3d/tools/mob_worker.py",
+      "to": "packages/semantic/tools/mob_worker.py"
+    },
+    {
+      "from": "space3d/tools/train-mobs.py",
+      "to": "packages/semantic/tools/train-mobs.py"
+    },
+    {
+      "from": "space3d/tools/eval-mobs.py",
+      "to": "packages/semantic/tools/eval-mobs.py"
+    },
+    {
+      "from": "space3d/tools/yolo_probe.py",
+      "to": "packages/semantic/tools/yolo_probe.py"
+    },
+    {
+      "from": "space3d/tools/make_cutouts.py",
+      "to": "packages/semantic/tools/make_cutouts.py"
+    },
+    {
+      "from": "src/drivers/keyboard/host.ps1",
+      "to": "apps/mc-now/drivers/keyboard/host.ps1"
+    }
+  ]
+}

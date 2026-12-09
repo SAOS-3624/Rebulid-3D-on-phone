@@ -1,0 +1,32 @@
+; games/godot-fps/project.godot — 一个最小的 Godot 4.7 第一人称场景
+;
+; 为什么要 Godot：`fps-demo` 和 `fps-range` 都是我自己的软渲染，共用同一套假设
+; （yaw-only、无光照、无贴图）。换引擎才是"能不能迁移"的真证据。
+;
+; 渲染后端选 gl_compatibility（OpenGL 3.3）而不是 forward_plus（Vulkan）：
+; 更省事、更不容易在乱七八糟的机器上起不来，对这个 demo 够用。
+
+config_version=5
+
+[application]
+
+config/name="godot-fps"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+boot_splash/bg_color=Color(0.05, 0.05, 0.07, 1)
+boot_splash/show_image=false
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/size/window_width_override=1280
+window/size/window_height_override=720
+window/stretch/mode="canvas_items"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/default_filters/use_nearest_mipmap_filter=false
+anti_aliasing/quality/msaa_3d=0

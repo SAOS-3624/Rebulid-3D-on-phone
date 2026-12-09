@@ -1,0 +1,16 @@
+{
+  "note": "待机素材里本来就有的真事件 —— 不是新录的，是从 field.mp4 的报警画面里逐张看出来的：两头牛走进了画面（玩家全程站着不动）。有了这个，才第一次能测『待机时预算会不会把真东西压掉』。",
+  "sourceRoot": "D:/deepseek/3-Life/footage",
+  "fps": 12,
+  "size": "800x450",
+  "events": [
+    {
+      "file": "D:/deepseek/3-Life/footage/field.mp4",
+      "note": "玩家站着不动。开门是两头牛先后走进视野。",
+      "events": [
+        { "atSec": 52.0, "kind": "mob", "expect": "gate", "note": "右侧一头牛走进画面（bbox x=0.88）" },
+        { "atSec": 78.3, "kind": "mob", "expect": "gate", "note": "左侧一头牛走进画面（bbox x=0.05，56 格，最强的一次）" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,193 @@
+# 交接：伺服化改造落地（M0 → M3 代码完成）
+
+> 2026-12-04 下午。上一份是 `交接-伺服化改造-20261204.md`（计划），这一份是**执行结果**。
+> 结论先说：**M0 / M1 / M2 / M3 的代码全部落地，单测 228 条全绿**，
+> **并且真服上跑过了**（12:40 起服实测，见 §4.5）。
+>
+> 真机结果一句话：**离散模式照旧能打（14.0 s PASS）；伺服模式 PASS 2/3、用时中位 11.3 s、
+> 内环周期 p50 31 ms，但感知掉帧时还会输**（同一套代码两次 PASS 一次 6 s 收工）。
+>
+> 阅读顺序：本文 §1（做完什么）→ §2（文件地图）→ §3（怎么验）→ §5（坑）→ §6（下一步）。
+
+---
+
+## 1. 做完了什么
+
+| 里程碑 | 内容 | 状态 |
+|---|---|---|
+| **M0.1 骨架** | `mc/perceive/*`、`mc/{agent-state,servo,safety}.mjs`、`mc/arena.mjs`、`tools/probes/`、`tools/harness/` 全部建好并**直接填成可用的**（没有留 `throw 未实现` 的空壳） | ✅ |
+| **M0.3 拆 detect-live** | 506 行 → **212 行编排** + `perceive/diff.mjs`(170) + `perceive/range.mjs`(59) + `perceive/scan.mjs`(170) | ✅ **行为逐位一致**（golden 锁住） |
+| **M1 拆 vision-combat** | 1699 → **379 行**。场地→`mc/arena.mjs`；感知→`mc/sense.mjs`；动作→`mc/act-discrete.mjs`；4 个探针→`tools/probes/*`；环境/真值→`tools/harness/env.mjs`；结算/报告→`tools/harness/combat-report.mjs` | ✅ |
+| **M2 驱动 4 原语** | `moveHold / attackPulse / aim / face`，全部**只发包不等**；单测断言 < 5 ms 返回 | ✅ |
+| **M3 内环伺服** | `agent-state`（低通/外推/age/卡死）+ `servo`（死区/限幅/制动/攻击计时器）+ `safety`（掉台/死亡/坑边）+ `tasks/duel-servo.mjs`（生产者/消费者双循环）+ `vision-combat --servo` | ✅ 代码 + 假环境 + **真机 2/3** |
+| **M0.4 harness** | `tools/harness/run.mjs`（跑 K 次 + 落盘 + 自汇总）、`summary.mjs`（多 tag 并排，且能读旧的 `batch-*.json`） | ✅ |
+| M4 挥击节拍 | 节拍器已在 `servo`（650 ms）；**命中确认只测不控**（红闪/框面积掉） | 🟡 部分 |
+| M5 supervisor | 未做 | ⬜ |
+| M6 跑酷切 servo | 未做（`pendingHop` 还在） | ⬜ |
+
+**行数账**：`vision-combat.mjs` 1699 → 379（判据 <400）；`detect-live.mjs` 506 → 212。
+**测试**：`space3d/test` **228 条全绿**（原来 184 + 新增 44）。
+
+---
+
+## 2. 文件地图（新的）
+
+```
+space3d/mc/
+├── arena.mjs           210   场地/清场/召唤（纯 RCON 命令序列，不读状态）
+├── sense.mjs           538   打怪感知链：模型 → 近身跟踪 → 差分兜底
+├── act-discrete.mjs    303   离散模式的动作适配（look/goto/attack 的纯视觉翻译）
+├── agent-state.mjs     245   ★内环唯一输入：滤波/外推/age/卡死/自记账朝向
+├── servo.mjs           127   ★内环：AgentState → Command（死区/限幅/攻击计时器）
+├── safety.mjs          128   ★硬闸：掉台/死亡/坑边（放内环内部，每拍都过）
+├── perceive/
+│   ├── diff.mjs        170   两帧差分 → 团块 → 方位（要求相机静止）
+│   ├── range.mjs        59   双目横移测距（要求相机**动**）
+│   ├── scan.mjs        170   低头补扫 + 扇区（要求相机**转头**）
+│   └── mobs.mjs        101   认怪模型门面：框 → 目标（单帧，可进内环）
+├── tasks/
+│   └── duel-servo.mjs  317   内环版"打一只怪"（生产者/消费者双循环）
+└── detect-live.mjs     212   只剩编排（上面四件事按需调用）
+
+space3d/tools/
+├── vision-combat.mjs   379   只留：参数 → 环境 → 建场 → （探针）→ 打 → 结算
+├── harness/
+│   ├── env.mjs         222   RCON/驱动/抓帧/焦距/真值打分/自记账朝向
+│   ├── combat-report.mjs 148 report.json 的合同（字段名/单位/含义只在这改）
+│   ├── run.mjs         142   跑 K 次 + 落盘 + 自汇总（带"报告必须是新的"闸）
+│   └── summary.mjs     197   多 tag 并排；能读旧的 batch-*.json
+├── probes/
+│   ├── _cli.mjs        125   探针独立跑的四步（环境→建场→检测器→收尾）
+│   ├── range-probe.mjs 122   --range-probe
+│   ├── mob-probe.mjs   142   --mob-probe
+│   ├── focus-probe.mjs 101   --focus-probe
+│   └── nav-probe.mjs   143   --probe-steps
+└── gen-detect-golden.mjs     重生成 golden（只在**故意**改检测器行为时跑）
+```
+
+---
+
+## 3. 怎么验（离线，不需要 MC）
+
+```bash
+cd space3d
+node --test test/*.test.mjs            # 228 条，全绿
+node tools/gen-detect-golden.mjs       # 只在故意改检测器时跑
+node tools/harness/summary.mjs v2e     # 读旧的 12 次基线 → PASS 9/12、打死 11/12、中位 15.2 s
+```
+
+`test/golden/detect-live.json` 是**这一轮最重要的一件东西**：五个合成场景
+（近距目标 / 贴脸 / 横条 / 空场 / 整幅在动）+ 一次低头扫描，把 `createVision` 的
+每个输出字段（含 mask 统计和扫描扇区表）锁住。拆 `detect-live` 期间它必须逐位一致，
+拆完仍然一致 —— 这是"纯搬家"唯一的硬证据。
+
+```bash
+node --test test/detect-live-golden.test.mjs   # 6 组数据 / 7 条断言，全部逐字段比对
+```
+
+---
+
+## 4. 怎么跑（有 MC 的时候）
+
+```bash
+# 老基线（离散模式，对照组）—— 命令和以前一字不差
+node space3d/tools/vision-combat.mjs --dist 8 --max 25 \
+     --model space3d/runs/mobs/mobs-v2b/weights/best.onnx
+
+# 新内环（M3）
+node space3d/tools/vision-combat.mjs --servo --dist 8 --max 25 \
+     --model space3d/runs/mobs/mobs-v2b/weights/best.onnx
+
+# 连跑 12 次 + 并排比（新入口；旧的 batch-run/batch-summary 仍然可用）
+node space3d/tools/harness/run.mjs --exp combat --tag v3a --n 12 -- \
+     --servo --dist 8 --max 25 --model space3d/runs/mobs/mobs-v2b/weights/best.onnx
+node space3d/tools/harness/summary.mjs combat --tags v2e,v3a
+```
+
+**M3 的验收判据**（交接文档 §5，还没跑）：周期 p50 ≤ 45 ms、用时中位 ≤ 9 s、
+PASS ≥ 11/12。报告里对应字段：`servo.periodP50` / `servo.periodP95` / `wallMs` /
+`servo.attackGapP50` / `servo.hitConfirmed` / `servo.whiffs`。
+
+---
+
+## 4.5 真机实测（2026-12-04 12:40，起服 + AI 客户端）
+
+| 模式 | 次数 | PASS | 打死 | 用时 | 内环周期 p50/p95 | 挥击间隔 | 掉台 |
+|---|---|---|---|---|---|---|---|
+| 离散（默认，对照组） | 1 | 1 | 1 | **14.0 s** | — | — | 0 |
+| 伺服（`--servo`） | 3（`v3a-1..3`）+ 单跑 2 | **2/3** | 2/3 | 中位 **11.3 s** | **31 / 47 ms** ✓ | **667 ms** ✓ | 0 |
+
+- 拆分后的链路**完全是通的**：场地、召唤、模型、报告字段、真值日志一条不少。
+- **内环本身达标**：周期 p50 31 ms（判据 ≤45）、p95 47 ms（判据 ≤80）、挥击间隔 667 ms（判据 650±80）。
+- 失败的那一次不是"打不过"，是**感知瞎了 2.3 s**（`age` 从 420 ms 涨到 2657 ms，AI 老老实实站着不动 —— 
+  说明"数据不新就不动"这条生效了），等它再看见时血已经浪费在两次退步上。
+
+### 🔴 真机才暴露的五个坑（都已在代码里修掉，注释写在现场）
+
+1. **感知不是 25 Hz，是 4~17 Hz 且抖**。CPU 推理实测 **180~230 ms/帧**（`mob_worker` 用
+   `CPUExecutionProvider`，imgsz 640），加上抓帧 30 ms ⇒ 稳态 4~5 fps，偶尔能到 17 fps。
+   架构文档里"25~30 Hz"说的是**控制环**，别把感知也算进去 —— 这直接决定了下面四条。
+2. **两帧之间重复施加同一个误差**：控制 30 Hz、感知 4 Hz ⇒ 一个 3° 的偏角被连发 9 次
+   ⇒ 实测转过头 65°、直接冲出竞技台。修法：`AgentState` 存**绝对方位**，误差在**读**的时候现算
+   （转一点、误差小一点）。
+3. **`move` 不能拿旧数据**：现在 `move` 要求 `age ≤ 400 ms`、`sprint` 要求 `≤150 ms`。
+   真机上这条等于**把疾跑关掉了** —— 5.6 m/s × 300 ms = 1.7 m 的盲走，那是"走错也快"。
+4. **冲过头**：僵尸冲过来时双向接近 7 m/s，只看"现在多远"必然钻进 1.5 m 的模型盲区
+   （实测 1 s 内 7.5 m → 1.44 m）。修法：按接近速度算**制动距离**（`brakeSec 0.35`），
+   外加 `<2.0 m 就后退`（`keepMinRangeM`）。
+5. **"看不见"不能直接判死**：贴脸时 v2b 模型必瞎（训练槽位从 1.5 m 起），
+   而"上一帧距离"可能还是 2.5 m。现在一律**先退 2 m 再看一眼（最多两次）**，
+   退完 `clearMiss()`，两次都看不见才 `target-gone`。另外补了 `no-target`
+   （一帧都没看见 ≠ 目标没了）—— 第一次真机跑就是 3 帧空白判死、2.5 s 收工。
+
+## 5. 这一轮新踩的坑（都写进代码注释了）
+
+| 坑 | 现象 | 处置 |
+|---|---|---|
+| **生产者把事件循环饿死** | 抓帧/推理如果**同步 resolve**（缓存帧、假驱动、离线回放），`while` 只消耗微任务 ⇒ `setTimeout` 永远排不上 ⇒ 消费者节拍冻结。测试里表现为 **90 s 不退出** | 生产者每帧 `await setImmediate`（`yieldNow()`）。真机是真 IO 看不出来，越"跑得顺"越会踩 |
+| **`report.json` 是上一场的** | 老 `batch-run` 只判 `existsSync` ⇒ 这一场崩了会被记成上一场的成绩，脏数据洗不掉 | `run.mjs` 记 `tRun`，要求 `mtime >= tRun - 1s` 才算这一场 |
+| **近身 3 m 额度会溢出** | 额度按"走之前"判（`if (closeWalk >= 3.0) return 0`）⇒ 最后一小步走到 3.2 m | **原行为**，M0 期间不修，留给 M3+（现在伺服模式没有这个量了） |
+| **`mobs: []` 与 `mobs: undefined`** | 2 Hz 的自位置采样如果不带 `mobs` 字段，会被当成"这一帧没看见" ⇒ `missStreak` 乱涨 ⇒ "打死了"判据失效 | `AgentState.update` 只在 `Array.isArray(obs.mobs)` 时才动目标状态 |
+| **`age` 要在读的时候算** | 在 `update` 里算 age，则 2 Hz 采样会让它永远显示"刚看见" | `snapshot()` 里用 `now - lastSeen` |
+
+---
+
+## 6. 没做的 / 下一步（按优先级）
+
+1. **伺服模式的稳定性（现在 2/3，目标是 ≥11/12）** —— 瓶颈**不在控制环**（31 ms 很稳），
+   在**感知掉帧**：真机有一次连续 2.3 s 一个框都没有（AI 站着不动，没白费动作）。
+   两个方向：① 把 `mob_worker` 的推理从 CPU 挪到 GPU（RTX 4060，`CUDAExecutionProvider`
+   加 `onnxruntime-gpu` 或换 ONNX→TensorRT）；② 近身接回 v2 的 NCC 跟踪器
+   （`mc/track.mjs`，~20 ms/帧），模型只负责"开局锁一次"。
+2. **下次连跑 12 次**（`harness/run.mjs` 已能跑，本次只跑了 3 次验证管线）：
+   `node space3d/tools/harness/run.mjs --exp combat --tag v3a --n 12 -- --servo …`
+3. **M4 的"whiff ⇒ 退半步"门控** —— 现在只**测**（`servo.whiffs`），不用它改动作。
+   而且这个计数器现在**不可信**：真机那场打死用了 9 刀（至少要中 4 刀），却只确认 1 次命中
+   —— 红闪/框面积这两条判据都得重做。
+   等真数据：`whiff` 比例 ≤20% 才算合格；超了再开"连续 3 次 whiff 退 0.5 m"，
+   别一上来就闭环（没有真数据就加反馈环比没反馈更危险）。
+4. **M5 supervisor**（stdin 指令 + 2 Hz 摘要 + 事件流）—— 接口设计在
+   `架构-内环伺服与外环监管-20261204.md` §2，`safety.yawDrift()` 已经备好对账。
+5. **M6 跑酷切 servo** —— `mc/exec.mjs` 的 `pendingHop` 那套补丁要整个删掉，
+   验收 `tools/regress.mjs` 6/6 + `mc-steps-run.mjs` 的 `mcroom5` 5.39 m。
+6. **M0 判据第 5 条的"3 连跑字段一致"** —— 本次 3 次 `v3a-1..3` 的字段集合已经完全一致
+   （`summary.mjs` 能并排读出来），这条算过了。
+
+---
+
+## 7. 回滚
+
+- 纯搬家那几步（`detect-live` / `vision-combat`）都是"整段搬走"，`git checkout` 单文件即可。
+- **行为基线不受影响**：`test/golden/detect-live.json` 在仓库里，任何时候
+  `node --test test/detect-live-golden.test.mjs` 都能回答"检测器还是不是原来那个"。
+- 离散模式一行没删：`combat.mjs` + `act-discrete.mjs` 原样在，`--servo` 只是另一条路。
+- ⚠️ 这一轮的改动**还没提交**（工作区里连同上一轮的 `space3d/mc/*.mjs` 都是未跟踪状态），
+  提交前先看 `git status`，别把 `runs/`、`datasets/` 一起带进去。
+
+---
+
+## 8. 一句话交接
+
+> **"0.9 s 一轮"的代码理由已经全部拆掉了**：阻塞动作换成原语（M2）、
+> 三种时间尺度的感知拆成三个文件（M0.3）、感知与控制分线程（M3）。
+> 剩下的不是架构问题，是**起服跑 12 次**，然后看 `periodP50` 和 `whiffs` 说话。

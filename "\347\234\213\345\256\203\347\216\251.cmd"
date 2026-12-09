@@ -1,0 +1,10 @@
+@echo off
+chcp 65001 >nul
+title PlayNow - AI player (eyes + hands)
+cd /d "%~dp0"
+REM Start the AI's own Minecraft client: separate account, separate game dir,
+REM window parked off-screen. It is BOTH the eyes (its own render) and the hands
+REM (MCCTP: JSON actions -> MinecraftClient.execute(), i.e. real input).
+REM This window is the babysitter: closing it stops the client.
+node apps\mc-now\tools\launch-ai.mjs --mc auto
+pause

@@ -1,0 +1,27 @@
+{
+  "name": "@dsh/visual",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "视觉内核（几何 + 语义）：深度/位姿/稠密地图/表面/认东西。只回答'看到什么'，不认识'走'。",
+  "exports": {
+    ".": "./pipeline.mjs",
+    "./tsdf": "./tsdf.js",
+    "./surface": "./surface.js",
+    "./occupancy": "./occupancy.js",
+    "./scan": "./scan.mjs",
+    "./pose": "./pose.mjs",
+    "./vo": "./vo.mjs",
+    "./pgo": "./pgo.mjs",
+    "./dataset": "./dataset.mjs",
+    "./walkmap-io": "./walkmap-io.mjs",
+    "./steps/mesh": "./steps/mesh.mjs",
+    "./semantic/detect": "./semantic/detect.mjs",
+    "./semantic/track": "./semantic/track.mjs",
+    "./semantic/stereo": "./semantic/stereo.mjs",
+    "./scene/depth": "./scene/depth.js",
+    "./scene/sgm": "./scene/sgm.js",
+    "./scene/radar": "./scene/radar.js",
+    "./scene/scan": "./scene/scan.js"
+  }
+}

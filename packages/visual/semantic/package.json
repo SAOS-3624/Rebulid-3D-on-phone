@@ -1,0 +1,16 @@
+{
+  "name": "@dsh/semantic",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "视觉语义：认物、认怪、跟踪、双目测距。看的是像素，不是方块真值；不认识游戏。",
+  "exports": {
+    ".": "./sense.mjs",
+    "./detect": "./detect.mjs",
+    "./detect-live": "./detect-live.mjs",
+    "./detect-mob": "./detect-mob.mjs",
+    "./track": "./track.mjs",
+    "./stereo": "./stereo.mjs",
+    "./vision": "./vision.mjs"
+  }
+}

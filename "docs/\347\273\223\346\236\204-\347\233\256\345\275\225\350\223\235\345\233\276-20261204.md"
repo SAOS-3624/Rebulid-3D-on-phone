@@ -1,0 +1,226 @@
+# 结构：目录蓝图（2026-12-04 重排后）
+
+> **给下一个会话的入口。** 先读这一页再去读别的，别的文档里的路径按这一页的对照表翻。
+>
+> 一句话：**视觉核心和路径规划是基础层，MC / 任意游戏 / 现实小车是应用层（同级）。**
+> 之前这两块都挤在 `packages/vision` 里 —— 现在拆开了，依赖是单向的。
+
+---
+
+## 1. 五层（依赖只许从上往下）
+
+```
+                    ┌──────────────── 应用层（三个同级） ────────────────┐
+                    │  apps/mc-now      apps/play-now     apps/robot     │
+                    │  MC（当前重点）   任意游戏（只靠画面） 现实小车          │
+                    └───────┬──────────────┬─────────────────┬─────────┘
+                            │              │                 │
+        ┌───────────────────┴──────────────┴─────────────────┘
+        │
+   ┌────▼─────────────┬──────────────────┬───────────────────┐
+   │  base            │  base            │  base             │
+   │  packages/plan   │  packages/visual │  packages/core    │
+   │  「走」           │  「看」           │  「谁都用」         │
+   │  规划/走行图/小地图 │  深度/位姿/TSDF/ │  抓帧/出图/LLM/    │
+   │  /导航/伺服        │  表面/认东西      │  窗口/工具         │
+   └────┬─────────────┘──────────────────┘                   │
+        │  可以 import visual（走行图从 TSDF 长出来）           │
+        ▼                                                     │
+   ┌─────────────────────────────────────────┐               │
+   │  packages/bench ── 判据（纯函数，只许 node:）│◄──────────────┘
+   └─────────────────────────────────────────┘
+```
+
+| 层 | 目录 | 是什么 | **不许做什么**（12 条测试钉着 `test/boundaries.test.mjs`） |
+|---|---|---|---|
+| base | `packages/visual` | 视觉：深度/位姿/TSDF/表面/占据 | 不认识"走"（不许 import plan）、不认识游戏、不认识通用栈 |
+| base | `packages/plan` | 规划：走行图/A\*/小地图/导航循环/**内环伺服** | 不许 import core/bench/apps（可以 import visual） |
+| base | `packages/core` | 通用栈：抓帧/帧管线/出图/LLM/窗口 | 不许 import 任何一个项目（否则就不通用） |
+| base | `packages/bench` | 判据 + 归因 | 只许 `node:` 内置 |
+| 应用 | `apps/mc-now` | MC 评测台（有真值，当前重点） | 不许碰 play-now |
+| 应用 | `apps/play-now` | 任意游戏（只靠画面） | 不许碰 MC 的任何东西 |
+| 应用 | `apps/robot` | 现实小车（底盘） | 不许反向依赖 MC |
+
+> 🔴 **视觉与规划是同级，不是包含。** 视觉那半说的只有"看到什么"，
+> 规划那半说的只有"哪格能站、怎么走"。
+>
+> 之前 `pipeline.mjs` 直接 import 走行图去算"这块能不能走"，把"看"和"走"绑死了。
+> 现在走行图是**注入**的：`run(scene, opts, { walkPlan })`。不注入 = 这一趟不出走行图。
+> 这条有专门的测试（`边界：VISUAL 不认识 PLAN`），别绕。
+
+---
+
+## 2. 目录树（只列有意义的）
+
+```
+packages/
+  visual/                     ← 视觉核心（原 packages/vision 的 2/3 + semantic）
+    scan/ depth/ rectify/     ← 每帧的几何
+    tsdf.js surface.js        ← 融合与表面
+    scene/                    ← 深度来源（SGM / 雷达 / 真值）
+    semantic/                 ← 原 packages/semantic：认物/认怪/跟踪/双目
+    steps/                    ← 管线各步（front / fuse / mesh / eval / shots）
+    walkmap-io.mjs            ← **走行图的存档格式**（纯数据；plan 和 core 都想用，所以放这）
+    attic/                    ← 死代码（不许 import 回来）
+  plan/                       ← 路径规划（新）
+    walkmap.js                ← TSDF/方块 → 2.5D 走行图（三态 + 高度）
+    planner.mjs               ← A*（贴墙代价）+ Navigator（重规划策略）
+    plan/actions.mjs          ← 腿脚（ActionSet：8 邻接的边怎么算）
+    plan/steps.mjs            ← 航点 → Command
+    minimap.mjs               ← 走行图 → 给模型看的地图（三态 + 高度 + 标号）
+    navloop.mjs               ← 导航循环的纯逻辑（何时重规划/要不要跳/三档节奏/大改道）
+    servo/                    ← 原 packages/servo：内环伺服（20~50 Hz，不 await 世界）
+    steps/walkplan.mjs        ← TSDF → 走行图 + A*（管线里的"能不能走"那一步）
+    groundheight.mjs          ← 地面高度场（借 walkmap 的列扫描）
+    sceneplan.mjs             ← 从重建场景到"我们的脚位路"（装配）
+  core/                       ← 通用栈（不变）
+  bench/                      ← 判据（不变）
+apps/
+  mc-now/      ← MC 应用
+    drivers/mineflayer-sidecar/   ← 独立子包（唯一允许装第三方依赖：mineflayer/minecraft-data/
+                                       prismarine-*）。以前在仓库根的 `drivers/` 上，是它自己的方阵
+  play-now/    ← 任意游戏
+    games/{fps-demo,fps-range,godot-fps,platformer}/   ← 四个示例游戏（原仓库根 `games/`）
+  robot/
+tools/                         ← **装配层 CLI**（仓库根，不在任何包的门里）
+  step1.mjs                    ← 视觉建图（把 plan 的 walkPlan 注入 pipeline）
+  minimap.mjs                  ← 建图 → 小地图 → 点选寻路（是它把 visual+plan 装起来）
+  bench-vision.mjs             ← 视觉性能基准（同时量走行图，所以是装配）
+  minimap-ask.mjs              ← 只给模型一张图，问 5 个问题（P0 验收）
+  plan-replay.mjs / ground-prior-eval.mjs
+actions/                       ← 动作目录（数据，不属于任何包）
+test/                          ← 全部测试（含边界门）
+docs/                          ← 交接与落地
+games/                         ← 4 个示例游戏（play-now 的样例，**待收进 apps/play-now/games**）
+space3d/                       ← 老目录：数据 + 文档（无源码）
+```
+
+规模（文件/行）：`visual` 70 / 15.0k · `plan` 16 / 4.6k · `core` 44 / 11.8k ·
+`mc-now` 82 / 23.3k · `play-now` 5 / 0.85k · `robot` 5 / 0.82k。
+
+---
+
+## 3. 旧 → 新对照表（看老文档时按这个翻）
+
+| 旧 | 新 | 备注 |
+|---|---|---|
+| `packages/vision` | `packages/visual` | 整包改名 |
+| `packages/vision/planner.mjs` | `packages/plan/planner.mjs` | |
+| `packages/vision/walkmap.js` | `packages/plan/walkmap.js` | |
+| `packages/vision/minimap.mjs` | `packages/plan/minimap.mjs` | |
+| `packages/vision/navloop.mjs` | `packages/plan/navloop.mjs` | |
+| `packages/vision/plan/*`（action set / steps） | `packages/plan/plan/*` | |
+| `packages/vision/steps/map.mjs` | **拆成** `visual/steps/mesh.mjs`（surface）<br>+ `plan/steps/walkplan.mjs`（走行图） | 这是最要紧的一刀 |
+| `packages/vision/groundheight.mjs` | `packages/plan/groundheight.mjs` | 它借 walkmap 的列扫描；将来把列扫描抽到 visual 时**搬回来** |
+| `packages/vision/sceneplan.mjs` | `packages/plan/sceneplan.mjs` | 装配：视觉 + 规划 |
+| `packages/vision/tools/{minimap,step1,bench}.mjs` | `tools/{minimap,step1,bench-vision}.mjs` | 装配层 CLI 挪到仓库根 |
+| `packages/vision/tools/{plan-replay,ground-prior-eval}.mjs` | `tools/…` | 同上 |
+| `packages/vision/walkmap 序列化`（原在 minimap.mjs） | `visual/walkmap-io.mjs`<br>（`plan/minimap.mjs` 再导出一次） | 视觉要落盘，但视觉不许认识规划 |
+| `packages/semantic/*` | `packages/visual/semantic/*` | 认东西也是"看" |
+| `packages/servo/*` | `packages/plan/servo/*` | 内环伺服和规划是一层（同一条控制链） |
+| `games/*` | `apps/play-now/games/*` | 示例游戏是**应用②**的，不是仓库的方阵 |
+| `drivers/mineflayer/` | `apps/mc-now/drivers/mineflayer-sidecar/` | sidecar 是 MC 的驱动子进程 |
+| `packages/visual/attic/` | **删**（`planeprior.mjs` 提到 `visual/planeprior.mjs`） | 其余 3 个是死实验，git 历史里留着 |
+| `space3d/docs/`、`HANDOVER-AI玩家-交接.md` | `docs/history/` | 38 份老交接归档，根目录不再堆历史 |
+| `space3d/` | **不动**（现在只剩数据） | 2.5 GB 数据集；`visual/dataset.mjs` 按这个路径找场景 |
+
+**没有变的**：`packages/core`、`packages/bench`、`apps/*`、`drivers/mineflayer`、`tools/`（除上面三个）、
+`actions/`、`scripts/`、`test/`（内容改了路径）。
+
+---
+
+## 4. 三条铁律（踩过才知道）
+
+### 4.1 库只能往下 import，"往上"一律靠注入
+
+跨层要东西，**别 import 回来**，让调用方传：
+
+```js
+// 视觉：不算走行图，但别人可以让我们算
+export async function run(scene, opts, hooks = {}) {
+  const walkPlanFn = hooks?.walkPlan;      // ← 由 tools/step1.mjs 注入
+}
+```
+
+### 4.2 CLI 是装配层，放在仓库根
+
+**一个包里的源文件，不许 import 另一个包的上层（core/apps）—— 但 `tools/` 可以随便装。**
+`tools/minimap.mjs` 同时用 visual 和 plan，这是它的职责，不是违约。
+
+### 4.3 路径算出来的地方，别写死层级
+
+`packages/visual/semantic/perceive/mobs.mjs` 原来用 `path.resolve(HERE, '..', '..')` 算仓库根，
+一搬家就指到不存在的 `packages/drivers/…`。现在用**找标志文件**（`drivers/mineflayer/package.json`）：
+
+```js
+function findRepoRoot(from) { /* 往上走，直到看见那个文件 */ }
+```
+
+> 记住：**数 `../` 一定会错，找标志文件不会。**
+
+---
+
+## 5. 怎么改（下一任先看这里）
+
+```bash
+# 1. 门：先跑边界与完整性（比全量快 20 倍，改路径必跑）
+node --test test/boundaries.test.mjs test/imports-resolve.test.mjs
+
+# 2. 全量（831 条，约 20 s）
+npm test
+
+# 3. 要在 MC 里验"点一个标号走过去"
+node drivers/mineflayer/minimap-live.mjs --goto G1            # 平地/门洞
+node drivers/mineflayer/minimap-live.mjs --stairs             # 台阶（预判跳）
+node drivers/mineflayer/minimap-live.mjs --stairs --jump stuck  # 对照组（撞了才跳）
+node drivers/mineflayer/minimap-live.mjs --terrain --at -660,150 --goto H4
+node drivers/mineflayer/minimap-live.mjs --terrain --at 200,200 --to 226,200 --pace run
+node drivers/mineflayer/minimap-live.mjs --goto G1 --block-at 2.2   # 走一半砌墙（观测定时器）
+```
+
+---
+
+## 6. 做了什么、什么不打算做
+
+### 已完成（2026-12-04 第二轮）
+
+- `games/` → `apps/play-now/games/`（4 个示例游戏归应用②）
+- `drivers/mineflayer/` → `apps/mc-now/drivers/mineflayer-sidecar/`（sidecar 归应用①的驱动）
+- `space3d/docs/`（38 份）+ 根 `HANDOVER-*.md` → `docs/history/`（归档，不进当前流程）
+- 删 `packages/visual/attic/` 的 3 个死实验（`mbs` / `probe-mbs` / `xcheck`）；
+  `planeprior.mjs` **是活的**（`groundheight` 与判据用它），提到 `visual/planeprior.mjs`
+- `apps/play-now/tools/show-prompt.mjs`、几个测试里的 `games/…` 字符串路径同步
+
+### 不打算做（想清楚了，不是没空）
+
+- **`space3d/` 改名**：它现在只剩数据（2.5 GB，gitignore）。改名要同时改
+  `visual/dataset.mjs` 的默认根、4 条 gitignore、十几处文档，受益只是"名字好看"。
+  在 `docs/结构-目录蓝图` 里写明"space3d = 数据根"就够了。
+- **`groundheight.mjs` 搬回视觉**：想明白了 —— "地面高度场"就是**走行图的每列地面**
+  （`buildWalkmap` 的列扫描），那是规划的事。搬到视觉反而要复制一份扫描逻辑，
+  正是文件头警告过的"再写一份会静默跑偏"。它留在 `plan/` 是对的。
+- **`eval/` 挪进 `test/fixtures`**：`scripts/build-corpus.mjs` 与 `eval-wake` 都按
+  `eval/…` 写死，且它是"评估语料"不是"单测夹具"。留着。
+
+### 还想做（下一个人）
+
+1. `packages/visual/README.md` 的目录表还是老路径（它列 `tools/*`，指错了）—— 这次没细翻。
+2. `docs/` 里 48 份 + history 38 份：`docs/README.md` 是索引，但"哪篇还有效"仍需人判。
+3. `apps/mc-now/tools/` 有 40+ 脚本（大部分一次性探针）—— 不是结构问题，是卫生问题。
+
+---
+
+## 7. 门规（`test/boundaries.test.mjs` 现在 12 条 + 2 条完整性）
+
+| # | 内容 |
+|---|---|
+| 1 | VISUAL 不认识 plan/core/bench/apps |
+| 2 | **VISUAL → PLAN 零 import（走行图必须注入）** ← 这次新增 |
+| 3 | PLAN 可以 import visual，但不许碰 core/bench/apps |
+| 4 | SERVO（`plan/servo`）不许开网络/拉进程 |
+| 5–9 | CORE 不沾任何项目；BENCH 只许 `node:`；PLAYNOW 不碰 MC；ROBOT 不反向依赖 MC；MCNOW/PLAYNOW 互不知道 |
+| 10–12 | 结构：入口就是 `main.mjs`；`src/space3d/bin` 无源文件；每层有 `package.json` 写清职责 |
+| 13–14 | 完整性：每条相对 import 都指得到文件；拼字符串的兄弟文件（sidecar/模板）都在 |
+
+**13/14 是这次重排的护栏**：搬家最容易出的事就是"改了一半"，而那 20 s 的全量测试
+在 500 条里就为这两条报错 —— 先跑它们，再跑别的。

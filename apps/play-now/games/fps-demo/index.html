@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<!--
+  games/fps-demo/index.html — **一个哑终端**：只负责显示 PNG + 把按键发回去。
+
+  游戏状态在服务端（`server.mjs`），所以"AI 看到的"和"你看到的"是**同一帧**。
+  这也是这个 demo 想证明的事：画面可以单独拿出来看，状态不用出门。
+
+  自己跑：node games/fps-demo/server.mjs  然后打开 http://127.0.0.1:8099
+-->
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>fps-demo · 自写第一人称</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0b10; color: #cfd2dc;
+               font: 13px/1.6 ui-monospace, Consolas, monospace; }
+  .wrap { display: grid; place-items: center; height: 100%; gap: 10px; align-content: center; }
+  #screen { width: 960px; height: 540px; image-rendering: pixelated; background: #000;
+            border: 1px solid #262633; }
+  .hint { opacity: .65; }
+  kbd { background: #1b1b24; border: 1px solid #33334a; border-radius: 3px; padding: 0 4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <img id="screen" width="320" height="180" alt="game">
+  <div class="hint"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 ·
+    <kbd>Q</kbd><kbd>E</kbd> 转身 · <kbd>F</kbd> 开关（红色方块，按了变绿）</div>
+</div>
+<script>
+const img = document.getElementById('screen');
+const held = { w: 0, s: 0, a: 0, d: 0, q: 0, e: 0 };
+const MAP = { w: 'w', s: 's', a: 'a', d: 'd', q: 'q', e: 'e' };
+
+let dirty = false;
+const flush = () => {
+  if (!dirty) return;
+  dirty = false;
+  fetch('/keys', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(held),
+  }).catch(() => {});
+};
+
+addEventListener('keydown', (ev) => {
+  const k = MAP[ev.key.toLowerCase()];
+  if (k) { held[k] = 1; dirty = true; ev.preventDefault(); return; }
+  if (ev.key.toLowerCase() === 'f') {
+    fetch('/keys', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                     body: JSON.stringify({ interact: true }) }).catch(() => {});
+    ev.preventDefault();
+  }
+});
+addEventListener('keyup', (ev) => {
+  const k = MAP[ev.key.toLowerCase()];
+  if (k) { held[k] = 0; dirty = true; ev.preventDefault(); }
+});
+addEventListener('blur', () => { for (const k of Object.keys(held)) held[k] = 0; dirty = true; });
+
+// 15 fps：够顺、也不至于把服务端拉满
+setInterval(() => {
+  flush();
+  img.src = '/frame.png?t=' + Date.now();
+}, 1000 / 15);
+</script>
+</body>
+</html>

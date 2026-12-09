@@ -1,0 +1,28 @@
+{
+  "moves": [
+    {
+      "from": "apps/mc-now/act.mjs",
+      "to": "apps/mc-now/act.mjs"
+    },
+    {
+      "from": "apps/mc-now/eye.mjs",
+      "to": "apps/mc-now/eye.mjs"
+    },
+    {
+      "from": "apps/mc-now/fake-host.mjs",
+      "to": "apps/mc-now/fake-host.mjs"
+    },
+    {
+      "from": "apps/mc-now/run-ai.mjs",
+      "to": "apps/mc-now/run-ai.mjs"
+    },
+    {
+      "from": "apps/mc-now/serve.mjs",
+      "to": "apps/mc-now/serve.mjs"
+    },
+    {
+      "from": "apps/mc-now/watch.mjs",
+      "to": "apps/mc-now/watch.mjs"
+    }
+  ]
+}

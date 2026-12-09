@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>三维重建可视化</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b23; --line:#2a323d; --txt:#dfe6ef; --dim:#8b97a6;
+    --gt:#3fd0e0; --cam:#ffcf4d; --mesh:#d8cfc0; --ok:#57d38c; --warn:#ff7a59;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--txt);
+    font:13px/1.6 "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+  #gl{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab}
+  #gl:active{cursor:grabbing}
+
+  .card{position:fixed;background:rgba(22,27,35,.92);border:1px solid var(--line);
+    border-radius:10px;padding:12px 14px;backdrop-filter:blur(8px);z-index:10}
+  #title{left:16px;top:16px;padding:12px 16px}
+  #title h1{font-size:15px;font-weight:600;letter-spacing:.02em}
+  #title .sub{color:var(--dim);font-size:12px;margin-top:2px}
+
+  #panel{right:16px;top:16px;width:236px}
+  .sec{margin-bottom:12px}
+  .sec:last-child{margin-bottom:0}
+  .sec h2{font-size:11px;font-weight:600;color:var(--dim);letter-spacing:.08em;
+    text-transform:uppercase;margin-bottom:6px}
+  label.row{display:flex;align-items:center;gap:8px;padding:3px 0;cursor:pointer;
+    user-select:none;font-size:13px}
+  input[type=range]{-webkit-appearance:none;width:100%;height:3px;background:#2f3945;
+    border-radius:3px;margin-top:6px;outline:none}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;
+    border-radius:50%;background:#7aa7d9;cursor:pointer}
+  label.row input{appearance:none;width:14px;height:14px;border:1.5px solid #4a5666;
+    border-radius:4px;flex:none;position:relative;transition:.12s}
+  label.row input:checked{background:var(--sw,#3fd0e0);border-color:var(--sw,#3fd0e0)}
+  label.row input:checked::after{content:"";position:absolute;left:3px;top:.5px;
+    width:4px;height:8px;border:2px solid #0e1116;border-top:0;border-left:0;
+    transform:rotate(42deg)}
+  .sw{width:9px;height:9px;border-radius:2px;flex:none}
+  .stages{display:flex;gap:6px}
+  .stages button{flex:1;padding:6px 0;font:inherit;font-size:12px;color:var(--dim);
+    background:#1d242e;border:1px solid var(--line);border-radius:6px;cursor:pointer;
+    transition:.12s}
+  .stages button:hover{color:var(--txt);border-color:#3d4a5a}
+  .stages button.on{background:#2b3644;color:#fff;border-color:#4f6c8c}
+  .kv{display:flex;justify-content:space-between;font-size:12px;padding:1.5px 0}
+  .kv b{font-weight:600;font-variant-numeric:tabular-nums}
+  .kv span{color:var(--dim)}
+  #tip{left:50%;bottom:14px;transform:translateX(-50%);color:var(--dim);
+    font-size:12px;background:rgba(22,27,35,.8);border:1px solid var(--line);
+    border-radius:20px;padding:6px 16px;white-space:nowrap}
+  #err{position:fixed;inset:0;display:none;place-items:center;text-align:center;
+    padding:40px;color:var(--warn);font-size:14px;z-index:99}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="card" id="title">
+  <h1>三维重建可视化</h1>
+  <div class="sub" id="subtitle"></div>
+</div>
+
+<div class="card" id="panel">
+  <div class="sec">
+    <h2>图层</h2>
+    <label class="row" style="--sw:#3fd0e0"><input type="checkbox" id="cbGT" checked>
+      <i class="sw" style="background:#3fd0e0"></i>真值世界（线框）</label>
+    <label class="row" style="--sw:#ffcf4d"><input type="checkbox" id="cbCam" checked>
+      <i class="sw" style="background:#ffcf4d"></i>摄像机位姿 + 轨迹</label>
+    <label class="row" style="--sw:#d8cfc0"><input type="checkbox" id="cbMesh" checked>
+      <i class="sw" style="background:#d8cfc0"></i>重建表面</label>
+    <label class="row"><input type="checkbox" id="cbOcclude">
+      <i class="sw" style="background:#4a5666"></i>线框被遮挡</label>
+  </div>
+
+  <div class="sec">
+    <h2>融合到第几帧</h2>
+    <div class="stages" id="stages"></div>
+  </div>
+
+  <div class="sec">
+    <h2>剖切（切掉屋顶才看得到里面）</h2>
+    <label class="row" style="--sw:#7aa7d9"><input type="checkbox" id="cbCut" checked>
+      <i class="sw" style="background:#7aa7d9"></i>剖切高度 <b id="cutLabel"
+      style="margin-left:auto;font-variant-numeric:tabular-nums">—</b></label>
+    <input type="range" id="cutY" min="10" max="100" value="75" step="1">
+  </div>
+
+  <div class="sec">
+    <h2>当前</h2>
+    <div class="kv"><span>视角数</span><b id="kViews">—</b></div>
+    <div class="kv"><span>顶点</span><b id="kVert">—</b></div>
+    <div class="kv"><span>三角面</span><b id="kTri">—</b></div>
+    <div class="kv"><span>表面积</span><b id="kArea">—</b></div>
+  </div>
+
+  <div class="sec">
+    <h2>最终精度（真值对照）</h2>
+    <div class="kv"><span>中位误差</span><b style="color:var(--ok)" id="kMed">—</b></div>
+    <div class="kv"><span>P90 误差</span><b style="color:var(--ok)" id="kP90">—</b></div>
+    <div class="kv"><span>覆盖率</span><b style="color:var(--ok)" id="kCov">—</b></div>
+  </div>
+</div>
+
+<div id="tip">左键拖动旋转 · 滚轮缩放 · 右键拖动平移 · 双击复位　｜　
+  黑色缺口 = 这个角度没被任何相机看到（不是渲染错误）</div>
+<div id="err"></div>
+
+<script>const DATA = /*__DATA__*/;</script>
+<script>
+"use strict";
+(function () {
+  const canvas = document.getElementById("gl");
+  const gl = canvas.getContext("webgl", { antialias: true, alpha: false, depth: true });
+  // 🔴 顶点数超过 65535 时必须靠这个扩展走 32 位索引；不开会静默什么都不画
+  // （street 场景 89k 顶点就是这么"消失"的）。
+  const extUint = gl && gl.getExtension("OES_element_index_uint");
+  if (!gl) {
+    const e = document.getElementById("err");
+    e.style.display = "grid";
+    e.textContent = "浏览器没有可用的 WebGL，无法渲染。";
+    return;
+  }
+
+  // ───────────────────────── 数据解码
+  const b64 = (s, T) => {
+    const bin = atob(s);
+    const buf = new ArrayBuffer(bin.length);
+    const u8 = new Uint8Array(buf);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return new T(buf);
+  };
+  const qs = new URLSearchParams(location.search);
+  const stages = DATA.stages.map((s) => {
+    const pos = b64(s.pos, Int16Array);          // cm
+    const nrm = b64(s.nrm, Int8Array);
+    const idx = s.idx16 ? b64(s.idx, Uint16Array) : b64(s.idx, Uint32Array);
+    const nv = s.nv;
+    const P = new Float32Array(nv * 3), N = new Float32Array(nv * 3);
+    for (let i = 0; i < nv * 3; i++) { P[i] = pos[i] / 100; N[i] = nrm[i] / 127; }
+    return { views: s.views, pos: P, nrm: N, idx, nv, ntri: idx.length / 3, area: s.area };
+  });
+
+  // ───────────────────────── 矩阵
+  const M4 = {
+    persp(fovy, asp, n, f) {
+      const t = 1 / Math.tan(fovy / 2), o = new Float32Array(16);
+      o[0] = t / asp; o[5] = t; o[10] = (f + n) / (n - f); o[11] = -1;
+      o[14] = 2 * f * n / (n - f); return o;
+    },
+    look(e, c, u) {
+      let zx = e[0] - c[0], zy = e[1] - c[1], zz = e[2] - c[2];
+      let l = Math.hypot(zx, zy, zz) || 1; zx /= l; zy /= l; zz /= l;
+      let xx = u[1] * zz - u[2] * zy, xy = u[2] * zx - u[0] * zz, xz = u[0] * zy - u[1] * zx;
+      l = Math.hypot(xx, xy, xz) || 1; xx /= l; xy /= l; xz /= l;
+      const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+      const o = new Float32Array(16);
+      o[0] = xx; o[1] = yx; o[2] = zx; o[3] = 0;
+      o[4] = xy; o[5] = yy; o[6] = zy; o[7] = 0;
+      o[8] = xz; o[9] = yz; o[10] = zz; o[11] = 0;
+      o[12] = -(xx * e[0] + xy * e[1] + xz * e[2]);
+      o[13] = -(yx * e[0] + yy * e[1] + yz * e[2]);
+      o[14] = -(zx * e[0] + zy * e[1] + zz * e[2]);
+      o[15] = 1; return o;
+    },
+    mul(a, b) {
+      const o = new Float32Array(16);
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+        let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + j] * b[i * 4 + k];
+        o[i * 4 + j] = s;
+      }
+      return o;
+    },
+  };
+
+  // ───────────────────────── shader
+  function prog(vs, fs) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+        throw new Error(gl.getShaderInfoLog(s) || "shader 编译失败");
+      }
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(p) || "program 链接失败");
+    }
+    return p;
+  }
+
+  // 剖切：片元里按世界坐标 discard。房间是封闭的，不剖开只能看到一坨外壳。
+  const CUT_GLSL = `uniform float uCutY; uniform float uCutOn;`;
+  const meshProg = prog(
+    `attribute vec3 aPos; attribute vec3 aNrm; uniform mat4 uMVP;
+     varying vec3 vN; varying vec3 vW;
+     void main(){ vN = aNrm; vW = aPos; gl_Position = uMVP * vec4(aPos,1.0); }`,
+    `precision mediump float; varying vec3 vN; varying vec3 vW; uniform vec3 uColor;
+     ${CUT_GLSL}
+     void main(){
+       if (uCutOn > 0.5 && vW.y > uCutY) discard;
+       vec3 n = normalize(vN);
+       vec3 L = normalize(vec3(-0.40, 0.82, -0.41));
+       float lam = abs(dot(n, L));
+       float s = 0.34 + 0.72 * lam;
+       gl_FragColor = vec4(uColor * s, 1.0);
+     }`);
+  const lineProg = prog(
+    `attribute vec3 aPos; uniform mat4 uMVP; varying vec3 vW;
+     void main(){ vW = aPos; gl_Position = uMVP * vec4(aPos,1.0); }`,
+    `precision mediump float; uniform vec3 uColor; uniform float uAlpha; varying vec3 vW;
+     ${CUT_GLSL}
+     void main(){
+       if (uCutOn > 0.5 && vW.y > uCutY) discard;
+       gl_FragColor = vec4(uColor, uAlpha);
+     }`);
+
+  const loc = (p, n) => gl.getAttribLocation(p, n);
+  const uloc = (p, n) => gl.getUniformLocation(p, n);
+  const aM = { pos: loc(meshProg, "aPos"), nrm: loc(meshProg, "aNrm") };
+  const uM = { mvp: uloc(meshProg, "uMVP"), color: uloc(meshProg, "uColor"),
+    cutY: uloc(meshProg, "uCutY"), cutOn: uloc(meshProg, "uCutOn") };
+  const aL = { pos: loc(lineProg, "aPos") };
+  const uL = { mvp: uloc(lineProg, "uMVP"), color: uloc(lineProg, "uColor"),
+    alpha: uloc(lineProg, "uAlpha"), cutY: uloc(lineProg, "uCutY"), cutOn: uloc(lineProg, "uCutOn") };
+
+  // ───────────────────────── 几何缓冲
+  function meshBuf(st) {
+    const vb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+    const inter = new Float32Array(st.nv * 6);
+    for (let i = 0; i < st.nv; i++) {
+      inter[i * 6] = st.pos[i * 3]; inter[i * 6 + 1] = st.pos[i * 3 + 1]; inter[i * 6 + 2] = st.pos[i * 3 + 2];
+      inter[i * 6 + 3] = st.nrm[i * 3]; inter[i * 6 + 4] = st.nrm[i * 3 + 1]; inter[i * 6 + 5] = st.nrm[i * 3 + 2];
+    }
+    gl.bufferData(gl.ARRAY_BUFFER, inter, gl.STATIC_DRAW);
+    const ib = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, st.idx, gl.STATIC_DRAW);
+    let type = gl.UNSIGNED_SHORT;
+    if (st.nv >= 65536) {
+      if (!extUint) throw new Error("顶点数 > 65535 且浏览器不支持 OES_element_index_uint");
+      type = gl.UNSIGNED_INT;
+    }
+    return { vb, ib, n: st.idx.length, type };
+  }
+  stages.forEach((s) => { s.buf = meshBuf(s); });
+
+  // 线框：GT 盒子 12 条边 + 坐标轴
+  function lines(arr, color, alpha, occl) {
+    const b = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW);
+    return { buf: b, n: arr.length / 3, color, alpha, occl };
+  }
+  const E = [[0,1],[0,2],[0,4],[1,3],[1,5],[2,3],[2,6],[3,7],[4,5],[4,6],[5,7],[6,7]];
+  const gtLines = [];
+  for (const b of DATA.boxes) {
+    const [x0,y0,z0,x1,y1,z1] = b;
+    const v = [[x0,y0,z0],[x1,y0,z0],[x0,y1,z0],[x1,y1,z0],
+               [x0,y0,z1],[x1,y0,z1],[x0,y1,z1],[x1,y1,z1]];
+    const arr = [];
+    for (const [a, c] of E) arr.push(...v[a], ...v[c]);
+    gtLines.push(lines(arr, [0.247, 0.816, 0.878], 0.50, true));
+  }
+
+  // 相机金字塔
+  const camLines = [];
+  const F = DATA.f, HW = DATA.w / 2, HH = DATA.h / 2;
+  const trail = [];
+  DATA.frames.forEach((fr, i) => {
+    const y = fr.yaw * Math.PI / 180, p = fr.pitch * Math.PI / 180;
+    const cy = Math.cos(y), sy = Math.sin(y), cp = Math.cos(p), sp = Math.sin(p);
+    const fwd = [-sy * cp, -sp, cy * cp];
+    const right = [-cy, 0, -sy];
+    const up = [right[1] * fwd[2] - right[2] * fwd[1],
+                right[2] * fwd[0] - right[0] * fwd[2],
+                right[0] * fwd[1] - right[1] * fwd[0]];
+    const d = 0.30;
+    const hw = HW / F * d, hh = HH / F * d;
+    const P = fr.pos;
+    const corner = (a, b2) => [
+      P[0] + fwd[0] * d + right[0] * a + up[0] * b2,
+      P[1] + fwd[1] * d + right[1] * a + up[1] * b2,
+      P[2] + fwd[2] * d + right[2] * a + up[2] * b2,
+    ];
+    const q = [corner(-hw, -hh), corner(hw, -hh), corner(hw, hh), corner(-hw, hh)];
+    const arr = [];
+    for (let k = 0; k < 4; k++) {
+      arr.push(...P, ...q[k]);                       // 4 条棱
+      arr.push(...q[k], ...q[(k + 1) % 4]);          // 4 条边框
+    }
+    camLines.push(lines(arr, i === 0 ? [0.34, 0.84, 0.55] : [1.0, 0.81, 0.30],
+      i === 0 ? 0.95 : 0.45, false));
+    trail.push(...P);
+  });
+  camLines.push(lines(trail, [1.0, 0.81, 0.30], 0.45, false));
+
+  // 坐标轴：x 红 / y 绿 / z 蓝
+  const axLen = Math.max(1, DATA.radius * 0.22);
+  const O = [DATA.center[0], DATA.lo[1] + 0.02, DATA.center[2]];
+  camLines.push(lines([...O, O[0] + axLen, O[1], O[2]], [0.95, 0.35, 0.35], 0.9, false));
+  camLines.push(lines([...O, O[0], O[1] + axLen, O[2]], [0.40, 0.90, 0.45], 0.9, false));
+  camLines.push(lines([...O, O[0], O[1], O[2] + axLen], [0.40, 0.60, 0.98], 0.9, false));
+
+  // ───────────────────────── 相机控制
+  const st = {
+    yaw: -0.9, pitch: 0.55, dist: DATA.radius * 2.4,
+    target: [...DATA.center],
+    stage: Math.min(stages.length - 1, Math.max(0, Number(qs.get("stage") ?? stages.length - 1))),
+
+    showGT: true, showCam: true, showMesh: true, occlude: false,
+    cutOn: DATA.cutDefault < 1, cutFrac: DATA.cutDefault,
+  };
+  let drag = 0, lx = 0, ly = 0;
+  canvas.addEventListener("mousedown", (e) => {
+    drag = e.button === 2 ? 2 : 1; lx = e.clientX; ly = e.clientY;
+    e.preventDefault();
+  });
+  window.addEventListener("mouseup", () => { drag = 0; });
+  window.addEventListener("mousemove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - lx, dy = e.clientY - ly;
+    lx = e.clientX; ly = e.clientY;
+    if (drag === 1) {
+      st.yaw -= dx * 0.006;
+      st.pitch = Math.max(-1.45, Math.min(1.45, st.pitch + dy * 0.005));
+    } else {
+      const s = st.dist * 0.0016;
+      const cy = Math.cos(st.yaw), sy = Math.sin(st.yaw);
+      st.target[0] -= (cy * dx) * s;
+      st.target[2] += (sy * dx) * s;
+      st.target[1] -= dy * s;
+    }
+    render();
+  });
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    st.dist = Math.max(DATA.radius * 0.3, Math.min(DATA.radius * 8, st.dist * (1 + Math.sign(e.deltaY) * 0.10)));
+    render();
+  }, { passive: false });
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("dblclick", () => {
+    st.yaw = -0.9; st.pitch = 0.45; st.dist = DATA.radius * 2.4; st.target = [...DATA.center];
+    st.cutOn = DATA.cutDefault < 1; st.cutFrac = DATA.cutDefault;
+    $("cbCut").checked = st.cutOn;
+    $("cutY").value = Math.round(st.cutFrac * 100); $("cutLabel").textContent = cutText();
+    render();
+  });
+
+  // ───────────────────────── 渲染
+  function cutYWorld() { return DATA.lo[1] + (DATA.hi[1] - DATA.lo[1]) * st.cutFrac; }
+  function cutText() { return `${Math.round(st.cutFrac * 100)}%`; }
+
+  function drawLines(list, mvp) {
+    gl.useProgram(lineProg);
+    gl.uniformMatrix4fv(uL.mvp, false, mvp);
+    gl.uniform1f(uL.cutY, cutYWorld());
+    gl.uniform1f(uL.cutOn, st.cutOn ? 1 : 0);
+    // 线框的深度测试由「线框被遮挡」开关决定；关掉时所有线都在最上层，方便找相机
+    if (st.occlude) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
+    for (const l of list) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, l.buf);
+      gl.enableVertexAttribArray(aL.pos);
+      gl.vertexAttribPointer(aL.pos, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform3fv(uL.color, l.color);
+      gl.uniform1f(uL.alpha, l.alpha);
+      gl.drawArrays(gl.LINES, 0, l.n);
+    }
+    gl.enable(gl.DEPTH_TEST);
+  }
+
+  function render() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr; canvas.height = h * dpr;
+    }
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0.055, 0.067, 0.086, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+
+    const cp = Math.cos(st.pitch), sp = Math.sin(st.pitch);
+    const eye = [
+      st.target[0] + st.dist * cp * Math.sin(st.yaw),
+      st.target[1] + st.dist * sp,
+      st.target[2] + st.dist * cp * Math.cos(st.yaw),
+    ];
+    const proj = M4.persp(45 * Math.PI / 180, w / h, 0.05, 400);
+    const view = M4.look(eye, st.target, [0, 1, 0]);
+    const mvp = M4.mul(proj, view);
+
+    if (st.showMesh) {
+      const s = stages[st.stage];
+      gl.useProgram(meshProg);
+      gl.uniformMatrix4fv(uM.mvp, false, mvp);
+      gl.uniform3fv(uM.color, [0.847, 0.812, 0.753]);
+      gl.uniform1f(uM.cutY, cutYWorld());
+      gl.uniform1f(uM.cutOn, st.cutOn ? 1 : 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, s.buf.vb);
+      gl.enableVertexAttribArray(aM.pos);
+      gl.vertexAttribPointer(aM.pos, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(aM.nrm);
+      gl.vertexAttribPointer(aM.nrm, 3, gl.FLOAT, false, 24, 12);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, s.buf.ib);
+      gl.drawElements(gl.TRIANGLES, s.buf.n, s.buf.type, 0);
+    }
+
+    if (st.showGT) drawLines(gtLines, mvp);
+    if (st.showCam) drawLines(camLines, mvp);
+
+    updateHUD();
+  }
+
+  // ───────────────────────── HUD
+  const $ = (id) => document.getElementById(id);
+  $("subtitle").textContent = `${DATA.scene} · ${DATA.frames.length} 个视角 · 体素 ${DATA.voxel * 100} cm`;
+  $("kMed").textContent = DATA.acc.med;
+  $("kP90").textContent = DATA.acc.p90;
+  $("kCov").textContent = DATA.acc.cov;
+
+  const stageBox = $("stages");
+  stages.forEach((s, i) => {
+    const b = document.createElement("button");
+    b.textContent = `${s.views} 帧`;
+    b.onclick = () => { st.stage = i; syncStage(); render(); };
+    stageBox.appendChild(b);
+  });
+  function syncStage() {
+    [...stageBox.children].forEach((b, i) => b.classList.toggle("on", i === st.stage));
+  }
+  function updateHUD() {
+    const s = stages[st.stage];
+    $("kViews").textContent = `${s.views} / ${DATA.frames.length}`;
+    $("kVert").textContent = s.nv.toLocaleString();
+    $("kTri").textContent = s.ntri.toLocaleString();
+    $("kArea").textContent = `${s.area.toFixed(1)} m²`;
+  }
+
+  $("cbGT").onchange = (e) => { st.showGT = e.target.checked; render(); };
+  $("cbCam").onchange = (e) => { st.showCam = e.target.checked; render(); };
+  $("cbMesh").onchange = (e) => { st.showMesh = e.target.checked; render(); };
+  $("cutY").value = Math.round(st.cutFrac * 100);
+  $("cutLabel").textContent = cutText();
+  if (!st.cutOn) { $("cutY").value = 100; $("cutLabel").textContent = "关闭"; }
+  $("cbOcclude").onchange = (e) => { st.occlude = e.target.checked; render(); };
+  $("cbCut").onchange = (e) => { st.cutOn = e.target.checked; render(); };
+  $("cutY").oninput = (e) => {
+    st.cutFrac = Number(e.target.value) / 100;
+    if (!st.cutOn) { st.cutOn = true; $("cbCut").checked = true; }
+    $("cutLabel").textContent = cutText();
+    render();
+  };
+
+  window.addEventListener("resize", render);
+  syncStage();
+  render();
+})();
+</script>
+</body>
+</html>

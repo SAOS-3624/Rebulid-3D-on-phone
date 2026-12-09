@@ -1,0 +1,26 @@
+@echo off
+chcp 65001 >nul
+title PlayNow - idle watch
+cd /d "%~dp0"
+
+rem Double-click to start IDLE WATCH mode: it only writes a sheet when something new shows up.
+rem Keep this file ASCII-only and CRLF: cmd.exe mis-parses LF endings and mangles code pages.
+
+set "NODE=node"
+where node >nul 2>nul
+if not errorlevel 1 goto run
+
+set "NODE=C://Users//10437//.workbuddy//binaries//node//versions//22.22.2-6//node.exe"
+if exist "%NODE%" goto run
+
+echo.
+echo   [!] Node.js not found.
+echo.
+pause
+exit /b 1
+
+:run
+if not exist out\watch mkdir out\watch
+"%NODE%" apps\mc-now\main.mjs --screen --watch --out out\watch
+echo.
+pause

@@ -1,0 +1,278 @@
+> ⚠️ **2026-12-04 重排之后，这份的目录部分已过时**：`packages/vision` 拆成了
+> `packages/visual`（看）+ `packages/plan`（走）。以 `docs/结构-目录蓝图-20261204.md` 为准；
+> 这份留着的价值是"为什么按验收分三个项目"那段论述。
+
+# 结构：三个项目怎么摆（2026-12-04 落地）
+
+> 这是 `docs/交接-三个项目-20261204.md` §2 那张目标目录的**执行结果**。
+> 上一份文档说"该往哪搬"，这一份说"搬到哪了、哪四处没照着搬、为什么"。
+>
+> 现状指纹：**256 个文件已归位**，`test/` 下 78 个测试文件、**747 条全绿**，
+> 边界/结构门 12 条 + 完整性门 2 条全绿，`src/`、`space3d/`、`bin/` 下**已无任何源码**，
+> 视觉基线 `regress.mjs` **6/6 逐位一致**。
+
+---
+
+## 0. 为什么是三个（不是两个也不是五个）
+
+**分界的判据只有一个：验收怎么算过。** 验收一样的，就是同一个项目；验收不一样的，硬拆也没用。
+
+| | 一句话 | **验收（唯一标准）** | 现在 |
+|---|---|---|---|
+| ① `vision-robot` | 给画面，它知道"我在哪、能不能过"，并且真的走过去 | **一条有门槛的室内路线，一次走完、不撞、不掉**，换个场景数字还站得住 | 各部件都有数，**但"一次走完"从没跑过** |
+| ② `play-now` | 同一套视觉换个游戏照样能用 | **3 个不同类型的游戏各完成 1 个任务** | **4 款已通**：fps-demo（因果链）/ fps-range（认数字）/ godot-fps（真 3D）/ platformer（横版，无转身）。真模型分别 8 / 5 / 3 / 8 步打通 |
+| ③ `mc-now` | 有真值的考场，顺手给人看 | 砍树/走路/打怪**三个考场出 PASS + 归因** | ✅ **已达成，冻结** |
+
+**为什么不能合成一个**：①要"低延迟小算力"，②要"什么游戏都能接"，③要"有真值可对"。
+这三件事的最优解互相打架 —— 合在一起必然被最急的那个（③，因为它反馈最快）吞掉时间。
+事实上交接里记着：一整天 80% 时间花在 ③ 上。
+
+**为什么不能再拆细**：`packages/{vision,semantic,servo}` 三个包是**能力分层**，不是项目。
+它们共同服务于 ①，拆成项目就没人对"一条路线走完"负责了。
+
+**缺的是哪个**：①。差异化全在它身上，而它唯一没做的就是"真的走一次"。
+
+---
+
+## 1. 一句话
+
+**目录现在会说实话了。** 以前 `src/scene/` 里放着通用视觉、`space3d/mc/` 里混着视觉/语义/伺服/真值四样东西，
+光看目录名判断不了一行代码归谁。现在每一层的名字就是它的边界，而且**有 12 条会红的测试守着**。
+
+---
+
+## 2. 落在哪（带文件数）
+
+```
+packages/
+  vision/      66 个源文件   视觉空间内核：深度/位姿/稠密地图/可通行性
+    scene/                    ← src/scene/{depth,radar,scan,sgm}.js
+    plan/  steps/             ← space3d/plan/*、space3d/steps/*
+    tools/                    ← 纯视觉的探针与评测（含 .py 侧车与 .html 模板）
+  semantic/    12            认物/认怪/跟踪/双目测距（看像素，不看方块真值）
+    perceive/                 ← space3d/mc/perceive/*
+    tools/                    ← 认怪侧车与评测
+  servo/        6            内环：只吃 AgentState、只吐 Command
+    tasks/                    ← duel-servo.mjs
+  core/        43            通用栈：抓帧/帧管线/出图/LLM/窗口与阻塞
+    gate/ frames/ brain/ app/ rules/ pack/ game/
+  bench/        1            判据 + 归因（纯函数，只许 node: 内置）
+apps/
+  robot/        5            底盘：动作原语 exec/reach/real + 机械臂/差速
+  play-now/     1            任意游戏（骨架）
+  mc-now/      82            MC 评测台：真值/驱动/动作/观测/考场/报告/装配根
+    main.mjs act.mjs serve.mjs fake-host.mjs watch.mjs eye.mjs run-ai.mjs   ← 入口都在这儿
+    drivers/ observe/ actions/ perceive/ world/ arena/ sim/ server/ tools/
+games/_demo/                 适配器模板
+test/                        78 个测试文件（space3d/test 并进来了）
+actions/                     动作目录 JSON（数据，两个项目都可能用，不属于任何包）
+drivers/mineflayer/          node_modules 的家（529 MB，不搬）
+space3d/{data,datasets,runs,models,out,docs}/   数据仓 + 历史交接归档（不搬）
+tools/                       capture.py、mcctp-patch、proto、migrate
+```
+
+### 共享层归谁（§2 的"户主"原则）
+
+| 包 | 归谁 | 为什么 |
+|---|---|---|
+| `packages/core` | 项目② `play-now` | 它最通用；①③ 只读依赖 |
+| `packages/bench` | 项目③ `mc-now` | 考场最多；②复用。**它一个自家包都不许 import** —— 这样两个项目才是被同一把尺子量的 |
+
+---
+
+## 3. 和交接 §2 不一致的四处（都有证据，不是忘）
+
+### 3.1 `serve.js` / `session.js` 没进 `packages/core`，进了 `apps/mc-now/server/`
+
+不是口味问题，是**依赖逼出来的**。`serve.js` 一个文件就 import 了：
+
+```
+apps/mc-now/gamechat.js、drivers/dryrun.js、actions/safety.js、actions/catalog.js
+packages/visual/scene/scan.js、scene/radar.js
+```
+
+它是**应用装配根**，不是库。放进 core，core 立刻就得反向依赖 MC 和视觉 —— "通用栈"四个字就废了。
+通用栈只留"谁都能用"的那套（抓帧/管线/出图/大脑/窗口）；装配根归各自 app。
+将来 `play-now` 会有自己的装配根，那时 core 才真的被两家共用。
+
+### 3.2 `canDo` / `fake` 没进 `apps/robot`，留在 `apps/mc-now/sim/`
+
+`fake.mjs` 是"用 MC 官方物理引擎（`prismarine-physics` + `minecraft-data` 1.21.11）逐 tick 算每条边"。
+那是不折不扣的 MC 真值。放进 robot 等于让"现实底盘"永久依赖 MC 的物理常数和 `drivers/mineflayer/node_modules`。
+
+**底盘版的 `canDo` 应该用真车的运动模型重写** —— 这是欠账，不是遗漏。记在 §6。
+
+### 3.3 三个文件被搬去了别人以为它不该在的地方
+
+| 文件 | 从 | 到 | 证据 |
+|---|---|---|---|
+| `pose.mjs` | `space3d/mc/` | `packages/visual/` | 被 `vo / pgo / pipeline / rectify / depthsrc` **五个视觉模块**引用 |
+| `scan.mjs` | `space3d/mc/` | `packages/visual/` | VFH 局部扇区避障，纯几何；`act-discrete`（伺服）用它 |
+| `pick.js` | `src/actions/` | `packages/core/` | 只依赖 `params.js`，而 `brain/` 要用它 —— 留在 actions 会让 core 反向依赖 MC |
+
+`blockgt.mjs` 同理进了 vision：它是纯几何真值（接口和 `gt.js` 一样），名字带 mc 只因为数据来自 MC，
+而视觉底座 `dataset.mjs`（22 个引用者）必须用它。
+
+### 3.4 `docs/history/` 和 `space3d/data` 没动
+
+- 数据仓 1.9 GB（`data`/`datasets`/`runs`/`models`），**gitignore 里，搬了没有版本收益**，还会让
+  `--model space3d/runs/...` 这类命令行全部失效。
+- `docs/history/` 38 份带日期的交接/实测记录，**它们描述的本来就是搬家前的布局**，
+  搬走反而让它们自相矛盾。留着当历史归档。
+
+> 所以 `space3d/` 现在的定位是：**纯数据仓 + 历史文档**，不含一行源码（有测试守着）。
+
+### 3.5 数据仓怎么找：`ROOT` 指仓库根下的 `space3d/`，不指本文件位置
+
+搬家最容易漏的不是 import，是**"按文件位置推算别的目录"**。这次踩了 4 类、共 10 处：
+
+| 什么 | 原来 | 现在 |
+|---|---|---|
+| 数据集 / 产物根 | `space3d/pipeline.mjs` 的 `ROOT = HERE` | `ROOT = <repo>/space3d`（**故意不改名字**，让所有 `join(ROOT,'data',…)` 一行不用改） |
+| 模型与缓存 | `dynamic.mjs` / `ground.mjs` 的 `HERE/models` | `WAREHOUSE = <repo>/space3d` |
+| 黄金文件 | `…/test/golden` 相对自己 | `<repo>/test/golden` |
+| 兄弟脚本 / 侧车 / 模板 | `join(HERE,'x.mjs')` | 跟着走，或用仓库根锚定 |
+
+其中最后一行最阴：`spawn(process.execPath, [path.join(HERE,'vision-combat.mjs')])` 里那个
+**是字符串，不是 import** —— 搬家检查一条都看不到。实测断了 4 处
+（`batch-run` → `vision-combat`、两个 `mc-capture` → `check-calib`、`probe-strafe` → mineflayer）。
+所以专门补了第二条完整性门（见 §4 末尾），专抓这一类。
+
+### 3.6 六个"看起来像视觉工具、其实在编排 MC 考场"的，挪回了 mc-now
+
+`batch-run` / `batch-summary` / `harness/run` / `harness/summary` / `probe-strafe`
+一开始被分到 `packages/visual/tools/`，因为它们**不 import** 任何 MC 模块 —— 它们是用
+`spawn` 起 `vision-combat.mjs` 来跑 A/B 的编排层。看依赖判断不出来，看**它 spawn 的是谁**才行。
+
+现在它们在 `apps/mc-now/tools/`：`vision` 的 tools 只剩"量深度/量位姿/量标定"那批。
+
+---
+
+## 4. 边界门（`test/boundaries.test.mjs`，11 条）
+
+| # | 门 | 内容 |
+|---|---|---|
+| 1 | VISION 只吐几何 | 不许 import semantic / servo / core / bench / apps |
+| 2 | SEMANTIC 不认游戏 | 不许 import servo / core / bench / apps |
+| 3 | SERVO 不碰上层 | 不许 import core / bench / apps |
+| 4 | SERVO 不开通道 | 不许 import `net/http/https/dgram/child_process` |
+| 5 | CORE 真通用 | 不许 import vision / semantic / servo / bench / apps |
+| 6 | BENCH 纯函数 | **只许 `node:` 内置**，一个自家包都不许 |
+| 7 | PLAYNOW 不碰 MC | 不许 import mc-now / robot / semantic / servo |
+| 8 | ROBOT 不靠 MC 活 | 不许 import mc-now / play-now / core |
+| 9 | MCNOW 入口是壳 | `main.mjs` 只许 `node:` 内置 |
+| 10 | 结构：不许回潮 | `src/` 和 `space3d/` 下**不许再出现 `.js/.mjs`** |
+| 11 | 结构：每层有户主 | 每层都要有 `package.json`（`name` + `description`） |
+
+### 🔴 这次发现门本身是坏的
+
+写门的时候做了反向验证（故意往 `packages/visual/` 塞一条 `import '../../apps/mc-now/rcon.js'`），
+结果**门照样全绿**。查出两个 bug：
+
+1. **`under()` 写死了 `/`**。Windows 上 `resolve()` 给的是 `\`，`startsWith('...\apps/')` 永远为假
+   ⇒ **搬家前那版 5 条边界门在这台机器上从来没生效过**。现在用 `path.sep`。
+2. **只认 `from '...'`**，漏了副作用导入 `import 'x.js'`。现在三种形态都抓。
+
+第 12、13 条在 `test/imports-resolve.test.mjs`，是配套的：
+
+| # | 门 | 内容 |
+|---|---|---|
+| 12 | 完整性：import 连得上 | 全仓**每一条相对 import** 都指得到真实文件 |
+| 13 | 完整性：兄弟文件在 | 按 `HERE` 拼的 `*.mjs/.py/.html/.ps1`（侧车、模板、被 spawn 的脚本）都存在 |
+
+边界门管"许不许连"，这两条管"连得上吗、文件还在吗"。文档里的示例代码不许漏，
+必须显式写 `import-check-ignore`（把豁免痕迹留在代码里，而不是放宽规则）。
+
+---
+
+## 5. 命令（旧路径全失效，用这张）
+
+```bash
+cd D:/deepseek/3-Life/dsh-play-now
+
+# ---- 全体 ----
+node --test --test-timeout=60000                      # 746 全绿
+node --test test/boundaries.test.mjs                  # 11 条边界门
+node --test test/imports-resolve.test.mjs             # 2 条完整性门（没有断链）
+
+# ---- 项目① vision-robot ----
+node tools/regress.mjs                # 逐位一致（6/6）
+node apps/mc-now/tools/mc-steps-run.mjs               # T4 真服那趟（一直没跑过）
+node apps/mc-now/tools/vision-combat.mjs --dist 8 --max 25 \
+     --model space3d/runs/mobs/mobs-v2b/weights/best.onnx     # 视觉打怪 9/12
+
+# ---- 项目② play-now ----
+node apps/play-now/main.mjs --game _demo
+node apps/play-now/main.mjs --game fps-demo --act forward --dry
+node apps/play-now/main.mjs --game fps-demo --play --script games/fps-demo/plan.json
+node apps/play-now/main.mjs --game fps-range --play --script games/fps-range/plan.json
+node apps/play-now/main.mjs --game fps-demo --play --policy llm --max-steps 12   # 真模型自己玩
+node apps/play-now/main.mjs --list                     # 现有：fps-demo / fps-range / godot-fps / _demo
+DSH_GODOT_E2E=1 node --test test/games-godot-fps.test.mjs   # 真 3D 那款（要起 Godot，约 15 秒）
+
+# ---- 项目③ mc-now（评测台）----
+node apps/mc-now/tools/probe-play.mjs --preflight
+node apps/mc-now/tools/probe-play.mjs --scenario chop
+node apps/mc-now/tools/probe-play.mjs --replay runs/play-chop-xxxx
+node apps/mc-now/tools/launch-ai.mjs --mc 127.0.0.1:25565 --no-subtitles
+node apps/mc-now/main.mjs --driver mineflayer --mc 127.0.0.1:25565 --mc-user dshbot
+node drivers/mineflayer/probe-capabilities.mjs
+node drivers/mineflayer/probe-p1.mjs
+```
+
+> `drivers/mineflayer/`（529 MB 的 node_modules）原地没动 —— 挪它只有审美收益，风险不值。
+> 双击就能跑的那几个 `.cmd` 都在，只是里面写的是 `apps\mc-now\main.mjs` 了。
+
+---
+
+## 6. 搬家怎么做的（可复现，不是手工）
+
+三步，全在 `tools/migrate/`：
+
+| 工具 | 干什么 |
+|---|---|
+| `build-map.mjs` | 按"认不认游戏"生成搬家表，**并在改磁盘之前就做分层自检**（跨层违规直接报出来） |
+| `move.mjs` | 按表搬 + 重算全仓相对 import |
+| `fix-doc-paths.mjs` | 把注释里的旧命令改掉（192 处） |
+| `map.json` / `map2.json` / `map3.json` | 三批搬家表（主体 / 侧车与模板 / 被切开后要并回去的编排工具） |
+
+**核心做法**：一个相对 import 的含义只有"从我这个文件走到那个文件"。所以搬之前先把
+**每条 import 解析成绝对路径**存进内存，搬完再从绝对路径重算相对路径 —— 纯字符串，不碰磁盘。
+
+> 🔴 第一版写成了"搬完再解析"，结果 583 条 import 全部"解析不到文件"（旧路径已经从磁盘消失）。
+> 回滚重来。这条教训写在 `move.mjs` 文件头，别再踩。
+
+搬家表 `map.json` / `map2.json` 留着：**以后要再拆或再合，改表重跑就行**，不用再手改一遍。
+
+---
+
+## 7. 没做完的（按优先级）
+
+1. ~~**`packages/visual/METRICS.md` 还没写**~~ → **已写**（2026-12-04 18:2x）。
+   三张表各有生成命令：`packages/{vision,semantic,servo}/tools/metrics.mjs`。
+   最重要的一条结论：**"单帧 ≤30ms" 只能指内环一拍（0.004 ms）；稠密双目前端是 694 ms/视角 @320**，
+   差 23 倍 —— 它属于"低频重建"，不是 30 ms 级的东西。
+2. **`play-now` 还只有一个 `_demo`** —— 自写 FPS（§4.2 有完整规格）+ `games/fps-demo/adapter.mjs` 没做。
+3. **`apps/robot` 的 `canDo` 是空的**（见 3.2）：得用真车运动模型重写，现在只能借 mc-now 的 `sim`。
+4. `space3d/mc/combat.mjs` 落在 `packages/plan/servo/` 是按"谁 import 它"判的（`duel-servo` 要用）。
+   它有点大，将来如果打怪策略变复杂，可能该拆成 `servo`（出指令）+ `semantic`（认目标）两半。
+5. ~~根 `package.json` 里 `sim` / `calibrate` 两个 npm script 指向不存在的文件~~ → **已删**（18:3x）。
+6. ~~`space3d/attic/planeprior.mjs` 有一条断掉的 `./tsdf.js`~~ → **搬家时顺带修好了**，attic 里 4 个文件的 import 全通。
+
+---
+
+## 8. 18:3x 的清理（删了什么、留了什么）
+
+| 动作 | 东西 | 为什么 |
+|---|---|---|
+| 删 | `_orig.log`（17 MB） | 仓库根的日志 |
+| 删 | `yolo11n.pt`（5.4 MB） | 没人加载的底模；`docs/history/认怪模型-*.md` 里有重新下载的命令 |
+| 删 | `QUIZ/`（11 MB）、根 `out/`（1.1 GB） | gitignore 里的产物，随时可重生成 |
+| 删 | npm script `sim` / `calibrate` | 指向不存在的文件 |
+| **挪** | `README-重构进度.md` → `docs/历史/playnow-重构进度-20261129.md` | **不能删**：另一份交接文档写着"完整进度与踩坑在 §1~§18"。只是别让它占着根目录，两处引用已跟着改 |
+| **挪** | `tools/mcctp-patch/` → `apps/mc-now/tools/mcctp-patch/` | 它是打 **MC mod** 的补丁工具，放在 `packages/visual/` 属于"目录说谎" |
+| **留** | `packages/visual/attic/`（4 个文件，20 KB） | 它自己的 README 写明"**故意留着**：删掉就会有人重新发明它，然后重新失望一次"。而这 4 个文件里 `planeprior` 的**一半还在用**（`groundheight.mjs` 要靠它估水位） |
+| **留** | `space3d/{data,datasets,runs,models,out,docs}` | 数据仓 1.9 GB + 38 份带日期的交接记录 |
+| **留** | `models/`（288 MB mobileclip2） | `ground-prior-eval` 是活的探针 |
+
+一共腾出 **约 1.14 GB**（4.8 G → 3.7 G），仓库源码一个字节没少。

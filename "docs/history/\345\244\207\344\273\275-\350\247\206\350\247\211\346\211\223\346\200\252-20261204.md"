@@ -1,0 +1,103 @@
+# 备份：纯视觉打怪（2026-12-04）
+
+> **为什么单独写这一篇**：老板明确要求"视觉打怪要备份好"。因为 MC 那边以后走 mineflayer，
+> 这套东西在 MC 里会**停止被调用** —— 但它不能被弄丢，也不能变成"没人知道怎么跑"的死代码。
+>
+> 它的价值**不是"能在 MC 里打怪"**，而是：
+> **"在一台只有相机的机器上，认出一个会动的目标、量出方位和距离、靠近它、确认打中"** ——
+> 这正好是以后小车要的能力。MC 在这里只是"有精确真值的练习场"。
+
+---
+
+## 1. 它是什么（一句话 + 一张链）
+
+```
+双目画面
+  → 立体匹配算深度（mc/stereo.mjs，含亚像素 + fx 偏置联合解算）
+  → 认出"那是怪"（mc/mc/detect-mob.mjs → ONNX，mobs-v2b）
+  → 跟踪同一个目标（mc/track.mjs，跨帧关联）
+  → 量方位/距离（mc/perceive/range.mjs）
+  → 决策（mc/sense.mjs + mc/act-discrete.mjs 或 mc/servo.mjs 内环）
+  → 动作（approach/strafe/attack）
+  → 命中确认（**只用视觉**：红闪/击退，不读血量）
+```
+
+关键纪律（写在 `space3d/tools/vision-combat.mjs` 头部注释里，别破坏）：
+**决策链里一行实体查询都没有**。僵尸的血量/坐标只在"评测"时被显式注入，
+谁想拿它做决策，diff 里一眼能看见。
+
+---
+
+## 2. 怎么跑（能复现才算备份）
+
+```bash
+# 0) 起服 + 客户端（画面来源）
+cd D:/Minecraft/server && "C:/Users/10437/AppData/Roaming/.hmcl/java/windows-x86_64/mojang-java-runtime-delta/bin/java.exe" -Xmx2G -jar server.jar nogui
+node tools/launch-ai.mjs --mc 127.0.0.1:25565 --no-subtitles
+
+# 1) 单局对战（8 m 外向一只僵尸走过去打死）
+node space3d/tools/vision-combat.mjs --dist 8 --max 25 \
+  --model space3d/runs/mobs/mobs-v2b/weights/best.onnx
+
+# 2) 伺服版（内环 30 Hz，外环判）
+node space3d/tools/vision-combat.mjs --servo --dist 8 --max 25 \
+  --model space3d/runs/mobs/mobs-v2b/weights/best.onnx
+
+# 3) 批量（12 局，出 PASS 统计）
+node space3d/tools/batch-run.mjs --rounds 12 --model space3d/runs/mobs/mobs-v2b/weights/best.onnx
+
+# 4) 单测（含 golden，改检测器前必跑）
+node --test --test-timeout=60000 space3d/test/detect-live-golden.test.mjs \
+  space3d/test/detect.test.mjs space3d/test/combat.test.mjs space3d/test/duel-servo.test.mjs
+```
+
+---
+
+## 3. 当前数字（2026-12-04，这是"备份完好"的唯一证据）
+
+| 指标 | 数字 |
+|---|---|
+| 12 局 PASS | **9/12**（打死 11/12、掉血 0/12、假目标 0） |
+| 感知锁定 | 274 ms |
+| 用时中位 | 15.2 s |
+| 纯差分基线（对照） | 2/6 |
+| 伺服版 | 2/3 PASS、周期 p50 31 / p95 47 ms、离散版 14.0 s PASS |
+
+---
+
+## 4. 它依赖哪些 MC 的东西（搬家时要拆掉的部分）
+
+这里是**关键** —— 它现在是"用 MC 当练习场"，搬到现实时要换掉的东西都在这张表里：
+
+| 依赖 | 现在怎么用 | 搬到小车要换成 |
+|---|---|---|
+| `mc/anvil.mjs`（读存档） | 只在**评测**里当真值 | 真实场景的真值（激光/标定板） |
+| `mc/visible.mjs`（视锥+遮挡） | 评测"看得见吗" | 相机 FOV + 深度图可见性 |
+| `mc/mcroom.mjs` / `natural.mjs`（摆考场） | 造可控场景 | 真实房间 |
+| `tools/launch-ai.mjs` + `src/shot.js`（抓帧） | 抓 MC 客户端窗口 | 相机 SDK（或同一条 `grabFrame` 接口） |
+| `mc/servo.mjs` 的动作原语 | 键鼠注入 | 差速底盘 `robot/real/actions.mjs` |
+
+**注意**：`detect/track/stereo/range` 这一串**基本不用改** —— 它们吃的是"像素对"，不认 MC。
+这就是它能迁移的原因，也是它值得备份的原因。
+
+---
+
+## 5. 备份的三种保险（都做了才算数）
+
+1. **git tag**：`vision-combat-9of12-20261204`（打在 `3bffecc` 上）。
+   ```bash
+   git checkout vision-combat-9of12-20261204   # 随时回到这个能跑 9/12 的状态
+   ```
+2. **这一篇文档**：说清"是什么/怎么跑/数字多少/依赖什么"。
+3. **搬家纪律**：搬进项目①时**先原样搬，只改 import**，跑一遍测试确认数字不变，再谈优化。
+   —— "顺手优化一下"是备份最常见的死法。
+
+---
+
+## 6. 停止被调用 ≠ 死掉
+
+MC 那边走 mineflayer 之后，`vision-combat` 不再被 `probe-play` 调用。
+但**测试要留着**（`space3d/test/*.test.mjs` 全绿），因为它是这个能力的回归网：
+小车那条线改动 `detect/track/stereo` 的时候，靠它防止退化。
+
+如果哪天这些测试红了、又没人管 —— 那就是备份已经烂了，比丢了更危险。

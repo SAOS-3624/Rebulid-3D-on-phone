@@ -1,0 +1,148 @@
+# 交接：纯视觉打怪（方位已通，差测距 + 闭环）
+
+> ⚠️ **这份已经过时了。T1（测距）和 T2（闭环）都做完了，看 `交接-纯视觉打怪-20261203-收工.md`。**
+> 下面留着是因为它把"方位怎么验的"和"环境怎么起"写全了，还有用。
+>
+> 2026-12-03 · 给下一个会话。**读完 §0 就能开工，约 10 分钟。**
+> 先说清楚：这条线**不读 `bot.entities`**，也不 `@e` 定位。真值只用来**评分**，不参与决策。
+
+---
+
+## 0. 30 秒版
+
+**已经做成**：从**两张真帧**里找出"新出现的东西"，算出它的**方位角**。
+实测（`ai` 客户端 + 本地服 + 真僵尸）：估计 yaw 52.5° / 真值 55.25° ⇒ **误差 2.8°**，
+团块宽度 100 px 正好等于 3 m 处 0.6 m 宽僵尸的投影（fx=514）——是它，不是巧合。
+
+**还差三件事**（按顺序做）：
+
+```
+T1 测距(0.5d) → T2 闭环「看见就打」(1d) → T3 导航也换成视觉(2d，可不做)
+   双目基线 + SGM      detect → combat.fight       planMcSteps 的在线版
+```
+
+**判据（三条硬的）**：方位误差 **< 5°**；距离误差 **< 15%**（3/5/8 m 各测一次）；
+8 m 外的僵尸能走到 3 m 内打死，且**全程 `grep` 不到 `bot.entities` / `@e[` 参与决策**。
+
+---
+
+## 1. 现在有什么（别重写）
+
+| 文件 | 干什么 | 接口 |
+|---|---|---|
+| `space3d/tools/vision-fight.mjs` | **真帧端到端**：清场→拍 A→召唤→拍 B→差分→团块→方位 | CLI，直接跑 |
+| `space3d/mc/vision.mjs` | `unproject`（深度→世界点云）+ `findBlobs`（**空间**差分：地图解释不了的点） | 库 + 6 条单测 |
+| `space3d/mc/combat.mjs` | `fight({driver, detect})`：看→转头→靠近→≤3 格挥击 | 库 + 4 条单测；**detect 是注入的** |
+| `src/shot.js` | `grabFrame()` → `{buf(rgb), width, height}`；**`grabPair({before,after})`** 已经是"横移前后两张" | 库 |
+| `src/drivers/mcctp/index.js` | MCCTP 驱动：`look/walk/attack/goto…`，`look {yaw, relative}` | 库 |
+
+单测总数 **117 条全绿**（`node --test space3d/test/*.test.mjs`），`regress` 6/6。
+
+---
+
+## 2. 环境怎么起（三条命令，都有坑）
+
+```bash
+# ① 服务端（约 2 s 起完；RCON 25575 / dsh-play-now-2026）
+cd D:/Minecraft/server && "<java21>" -Xms2G -Xmx4G -jar server.jar nogui
+#    java21 = C:/Users/10437/AppData/Roaming/.hmcl/java/windows-x86_64/mojang-java-runtime-delta/bin/java.exe
+
+# ② AI 自己的客户端（**别加 timeout**，加了 5 分钟就自己退）
+cd D:/deepseek/3-Life/dsh-play-now && node tools/launch-ai.mjs --mc auto
+#    自动找服、同步 mods 到 D:\Minecraft\.ai\mods、账号 ai、1280×720、窗口挪到屏幕外
+
+# ③ 确认眼睛可用（进世界后 MCCTP 才开）
+curl 127.0.0.1:8765   # 或在 .ai/logs/latest.log 里找 "MCCTP WebSocket server started on port 8765"
+```
+
+放怪（`^ ^ ^N` 沿**实体自己的朝向**走，所以先把 pitch 摆平）：
+
+```sql
+tp ai <x> <y> <z> <yaw> 0
+execute at ai run summon minecraft:zombie ^ ^ ^3 {PersistenceRequired:1b}
+kill @e[type=minecraft:zombie]
+```
+
+---
+
+## 3. T1 测距（0.5 天）
+
+**为什么现在没有**：截图只有 RGB，距离要靠**双目**。而 `src/shot.js::grabPair` 已经是
+"横移前后各抓一张"——现成的。
+
+**做什么**
+
+1. 用 `grabPair()` 拍 A/B 两张（基线 1 m，工具自己挪相机）。
+2. 先把**标定**做对：`fx`（我从 fov 70° 算是 514，实测 2.8° 说明对）、基线 `B` 用实际值。
+3. 视差 → 深度：`Z = fx * B / d`。可以先写个**朴素块匹配**（`|I_A - I_B|` 在 ±64 px 内搜最小值），
+   有 `space3d/sgm-extra.mjs`（JS SGM）能直接接的话更好，但**先跑通朴素版**。
+4. 把团块（T0 已经能定位）的**视差中位数**换成距离；和 `/data get entity ai Pos` + 僵尸真坐标比。
+
+**验收**：同一个僵尸放 **3 / 5 / 8 m**，估距误差 < 15%；8 m 那次误差 < 1.2 m。
+
+**坑**：横向基线会让**近处物体移出画面**（1 m 基线 + 3 m 距离，视差 ~170 px，画面够）；
+需要 `maxDisparity` 上限，不然墙面的重复纹理锁错。
+
+---
+
+## 4. T2 闭环「看见就打」（1 天）
+
+**现状**：`mc/combat.mjs` 的 `detect()` 是空的——现在只有 `vision-fight.mjs` 那个 CLI。
+
+**做什么**
+
+1. 把 `vision-fight.mjs` 里的"拍→差分→团块→方位"抽成 `detect()`（返回 `{bearingDeg, rangeM, centroid}`）。
+   **差分基线是"召唤前一帧"**这个做法在生产里不能用 —— 改成两种之一：
+   - **滑窗**：每 0.5 s 拍一帧，和"1 秒前那一帧"比（相机在动，得先补偿，见坑）；
+   - **地图差分**（推荐，和 `mc/vision.mjs` 一套）：用重建地图当静态背景，找"地图解释不了的点"。
+2. `fight()` 已经写好了，只需要把 `detect` 和 `driver` 接上。
+3. 导航现在用 `goto`（pathfinder 读真世界）。**T2 允许先用它**——先把"看见就打"跑通。
+
+**验收**：僵尸放 8 m 外 → 转向 → 走到 3 m → 打死（≤ 20 s），血掉 < 4 心；
+日志里每一次 `look` 的目标 yaw 和视觉估计一致。
+
+**坑**：`attack` 要求朝向在 ~60° 内且距离 ≤ 3；`look` 是**瞬间**转视角
+（`send('look', {yaw, relative:true})`），转完要等 100~200 ms 再打，不然打空。
+
+---
+
+## 5. T3 导航也换成视觉（2 天，可不做）
+
+要让"不读原生数据"彻底，`goto` 得换成自己的：在线 TSDF（滚窗）→ `walkmap` → `planMcSteps`。
+**这条别和 T2 一起做**——T2 的失败原因就分不清是视觉错了还是导航错了。
+
+---
+
+## 6. 别踩的坑（都是这两天踩出来的）
+
+1. 🔴 **差分必须切掉画面上下**。上面是飘动的云；下面是 HUD：聊天栏 `Saved screenshot as …`、
+   血条动画、**字幕**（`Zombie dies / Zombie hurts`）。不切的话最大连通块永远是那行聊天
+   （实测 11350 px，全在屏幕最底下）。
+2. 🔴 **字幕应该在 `.ai/options.txt` 里关掉**（这次靠裁图绕过）。记忆里也有"抓帧必须 `--no-subtitles`"。
+3. 🔴 **召唤别自己按 yaw 算绝对坐标**：MC 的 forward 是 `(−sin yaw, **+cos** yaw)`，
+   我第一版写成 `−cos`，僵尸被放到**身后**。用 `^ ^ ^N` 最省事（前提：`/tp … yaw 0` 摆平俯仰）。
+4. 🔴 **`/tp` 六个参数才是"位置+朝向"**：`tp <玩家> x y z yaw pitch`。少给参数只挪位置，朝向不变。
+5. 🔴 **`kill @e[type=zombie]` 只清已加载区块**。别指望它把远处看不见的也清掉。
+6. 🔴 **`grabFrame` 返回 `{buf, width, height}`**（3 通道 RGB），不是 `{data, w, h}`；
+   `encodePNG(buf, w, h, 'rgb')` 的第一个参数是**缓冲**，不是对象。
+7. ⚠️ **静态怪 = 墙**。站住不动的目标在"地图差分"里会消失（现实里也一样）。
+   要么滑窗地图，要么给目标一个"上一帧在这儿、这一帧还在附近"的短时记忆。
+
+---
+
+## 7. 判据汇总（拷贝这段去验收）
+
+| # | 判据 | 怎么量 |
+|---|---|---|
+| 1 | 方位误差 < 5° | 僵尸在正前方，比"估计 yaw"和 `/data get entity ai Rotation` |
+| 2 | 距离误差 < 15% | 3 / 5 / 8 m 各一次 |
+| 3 | 看见就打：8 m → 打死 ≤ 20 s | `tools/vision-fight.mjs` 的闭环版日志 |
+| 4 | 不读原生实体 | `grep -rn "bot.entities\|@e\[type" ` **不能出现在 `mc/vision.mjs`、`mc/combat.mjs`** |
+| 5 | 单测绿 | `node --test space3d/test/*.test.mjs`（现在 117 条） |
+
+---
+
+## 8. 一句话
+
+**方位这关已经过了（2.8°），剩下的是"加一只眼睛（双目测距）"和"把手接上（combat 闭环）"。**
+别再纠结"要不要读实体"——这条路已经证明能走，照 §3 §4 往下推就行。

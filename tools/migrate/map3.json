@@ -1,0 +1,24 @@
+{
+  "moves": [
+    {
+      "from": "packages/vision/tools/batch-run.mjs",
+      "to": "apps/mc-now/tools/batch-run.mjs"
+    },
+    {
+      "from": "packages/vision/tools/batch-summary.mjs",
+      "to": "apps/mc-now/tools/batch-summary.mjs"
+    },
+    {
+      "from": "packages/vision/tools/probe-strafe.mjs",
+      "to": "apps/mc-now/tools/probe-strafe.mjs"
+    },
+    {
+      "from": "packages/vision/tools/harness/run.mjs",
+      "to": "apps/mc-now/tools/harness/run.mjs"
+    },
+    {
+      "from": "packages/vision/tools/harness/summary.mjs",
+      "to": "apps/mc-now/tools/harness/summary.mjs"
+    }
+  ]
+}

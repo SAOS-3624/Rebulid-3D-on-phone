@@ -1,0 +1,1559 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>扫描器 · 边走进边重建</title>
+<style>
+  :root{
+    --bg:#0b0e13; --panel:rgba(18,23,31,.9); --line:#2a323d; --txt:#e3e9f1; --dim:#8b97a6;
+    --acc:#4fd1c5; --warn:#ffb84d;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--txt);
+    font:13px/1.55 "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-user-select:none;user-select:none}
+  #gl{position:fixed;inset:0;width:100%;height:100%;display:block}
+
+  /* 准星 */
+  #cross{position:fixed;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;
+    pointer-events:none;z-index:5;opacity:.85}
+  #cross::before,#cross::after{content:"";position:absolute;background:#e8f6f3;
+    box-shadow:0 0 3px rgba(0,0,0,.8)}
+  #cross::before{left:6px;top:0;width:2px;height:14px}
+  #cross::after{top:6px;left:0;height:2px;width:14px}
+
+  .card{position:fixed;background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;backdrop-filter:blur(10px);z-index:10}
+  #hud{left:16px;top:16px;padding:11px 14px;min-width:184px}
+  #hud h1{font-size:13px;font-weight:600;letter-spacing:.02em;margin-bottom:7px}
+  #hud h1 span{color:var(--acc)}
+  .kv{display:flex;justify-content:space-between;font-size:12px;padding:1px 0}
+  .kv b{font-variant-numeric:tabular-nums;font-weight:600}
+  .kv span{color:var(--dim)}
+
+  #panel{right:16px;top:16px;width:236px;padding:12px 14px;
+    max-height:calc(100vh - 92px);overflow-y:auto}
+  #panel::-webkit-scrollbar{width:6px}
+  #panel::-webkit-scrollbar-thumb{background:#33404e;border-radius:3px}
+  .sec{margin-bottom:11px}
+  .sec:last-child{margin-bottom:0}
+  .sec h2{font-size:10.5px;font-weight:600;color:var(--dim);letter-spacing:.09em;
+    text-transform:uppercase;margin-bottom:6px}
+  label.row{display:flex;align-items:center;gap:8px;padding:3px 0;cursor:pointer;font-size:12.5px}
+  input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:3px;
+    background:#2f3945;border-radius:3px;margin-top:4px;outline:none}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;
+    border-radius:50%;background:var(--acc);cursor:pointer}
+  label.row input{appearance:none;width:14px;height:14px;border:1.5px solid #4a5666;
+    border-radius:4px;flex:none;position:relative}
+  label.row input:checked{background:var(--acc);border-color:var(--acc)}
+  label.row input:checked::after{content:"";position:absolute;left:3px;top:.5px;width:4px;
+    height:8px;border:2px solid #0b0e13;border-top:0;border-left:0;transform:rotate(42deg)}
+  select,button{font:inherit;font-size:12.5px;color:var(--txt);background:#1d242e;
+    border:1px solid var(--line);border-radius:6px;padding:5px 8px;width:100%;cursor:pointer}
+  select:hover,button:hover{border-color:#3d4a5a}
+  button.primary{background:#1f3a38;border-color:#316b63;color:#a8f0e6}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+
+  #hint{left:50%;bottom:16px;transform:translateX(-50%);padding:7px 18px;color:var(--dim);
+    font-size:12.5px;white-space:nowrap;border-radius:20px}
+  #hint b{color:var(--acc);font-weight:600}
+  /* 提示条不再覆盖全屏：之前是 inset:0 的遮罩，点面板会被它吃掉并且立刻重新锁定鼠标 */
+  #lock{position:fixed;left:50%;bottom:58px;transform:translateX(-50%);
+    z-index:15;pointer-events:none;cursor:pointer}
+  #lock .box{text-align:center;padding:10px 20px;background:var(--panel);
+    border:1px solid var(--line);border-radius:11px;white-space:nowrap;
+    box-shadow:0 8px 24px rgba(0,0,0,.35)}
+  #lock h2{font-size:13.5px;font-weight:600;margin-bottom:3px}
+  #lock p{color:var(--dim);font-size:11.5px;line-height:1.7}
+  #lock kbd{background:#232c37;border:1px solid #3a4655;border-bottom-width:2px;
+    border-radius:4px;padding:1px 6px;font:inherit;font-size:11.5px;color:#cfdae7}
+  #err{position:fixed;inset:0;display:none;place-items:center;padding:40px;
+    color:#ff7a59;text-align:center;z-index:99}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="cross"></div>
+
+<div class="card" id="hud">
+  <h1>扫描器 · <span id="mName">—</span></h1>
+  <div class="kv"><span>帧率</span><b id="kFps">—</b></div>
+  <div class="kv"><span>已扫帧</span><b id="kScan">0</b></div>
+  <div class="kv"><span>重建顶点</span><b id="kVert">0</b></div>
+  <div class="kv"><span>三角面</span><b id="kTri">0</b></div>
+  <div class="kv"><span>体素块</span><b id="kBlk">0</b></div>
+  <div class="kv"><span>坐标</span><b id="kPos">—</b></div>
+  <div style="margin-top:7px;padding-top:7px;border-top:1px solid var(--line)">
+    <div class="kv"><span>动态物体</span><b id="kObj" style="color:#ff8a70">0</b></div>
+    <div id="aiCtx" style="color:var(--acc);font-size:11.5px;line-height:1.55;margin-top:4px">—</div>
+  </div>
+</div>
+
+<div class="card" id="panel">
+  <div class="sec">
+    <h2>地图</h2>
+    <select id="selMap"></select>
+  </div>
+  <div class="sec">
+    <h2>显示</h2>
+    <label class="row"><input type="checkbox" id="cbWorld" checked>原始世界</label>
+    <label class="row"><input type="checkbox" id="cbMesh" checked>重建结果</label>
+    <label class="row"><input type="checkbox" id="cbCam">相机轨迹</label>
+  </div>
+  <div class="sec">
+    <h2>鼠标</h2>
+    <label class="row"><input type="checkbox" id="cbInvY">反转上下</label>
+    <div class="kv" style="margin-top:5px"><span>灵敏度</span><b id="sensLabel">2.2</b></div>
+    <input type="range" id="sens" min="4" max="60" value="22" step="1">
+  </div>
+
+  <div class="sec">
+    <h2>重建</h2>
+    <div class="grid2">
+      <button id="btnClear">清空重扫</button>
+      <button id="btnSnap" class="primary">扫一张</button>
+    </div>
+  </div>
+  <div class="sec">
+    <h2>材质</h2>
+    <button id="btnTex">导入贴图（可多选）</button>
+    <input type="file" id="texFiles" accept="image/*" multiple style="display:none">
+    <div class="kv" style="margin-top:6px"><span>一张铺</span><b id="texLabel">1.0 m</b></div>
+    <input type="range" id="texMeters" min="4" max="40" value="10" step="1">
+    <div id="texList" style="color:var(--dim);font-size:11px;margin-top:5px;line-height:1.5">
+      文件名 = 材质名（如 stone_bricks.png）</div>
+  </div>
+
+  <div class="sec">
+    <h2>NPC</h2>
+    <label class="row"><input type="checkbox" id="cbNpc" checked>有个会走的人</label>
+    <label class="row"><input type="checkbox" id="cbNpcIgnore" checked>屏蔽动态像素</label>
+    <label class="row"><input type="checkbox" id="cbNpcStill">让它站着不动</label>
+    <div style="color:var(--dim);font-size:11px;margin-top:4px;line-height:1.5">
+      取消"屏蔽"能看到拖影 → 这就是动态物体对建图的影响</div>
+  </div>
+
+  <div class="sec">
+    <h2>编辑地图</h2>
+    <div class="grid2">
+      <button id="btnExport">导出 JSON</button>
+      <button id="btnImport">导入 JSON</button>
+    </div>
+    <div style="color:var(--dim);font-size:11.5px;margin-top:6px;line-height:1.6">
+      左键拆方块 · 右键放方块<br>拆完走两步，幽灵墙会被侵蚀掉
+    </div>
+  </div>
+
+  <div class="sec">
+    <h2>扫描设置</h2>
+    <div class="kv"><span>体素</span><b id="kVox">12 cm</b></div>
+    <div class="kv"><span>深度分辨率</span><b id="kRes">200×112</b></div>
+    <div class="kv"><span>最大距离</span><b>12 m</b></div>
+  </div>
+</div>
+
+<div class="card" id="hint">
+  <b>WASD</b> 走 · <b>Shift</b> 跑 · <b>鼠标</b> 转头 · <b>左键</b> 拆 · <b>右键</b> 放 · <b>空格</b> 扫一帧 · <b>Esc</b> 释放鼠标
+</div>
+
+<div id="lock">
+  <div class="box">
+    <h2>点画面开始扫描</h2>
+    <p><kbd>WASD</kbd> 走　<kbd>Shift</kbd> 跑　<kbd>左键</kbd> 拆　<kbd>右键</kbd> 放　
+       <kbd>Esc</kbd> 释放鼠标后可以点右边的面板</p>
+  </div>
+</div>
+<div id="err"></div>
+
+<script>const WORLDS = /*__WORLDS__*/;</script>
+<script>
+"use strict";
+(function () {
+  // ─────────────────────────────────────────────────────────── 基础
+  const canvas = document.getElementById("gl");
+  const gl = canvas.getContext("webgl", { antialias: true, alpha: false, depth: true });
+  if (!gl) { const e = document.getElementById("err"); e.style.display = "grid";
+    e.textContent = "浏览器不支持 WebGL。"; return; }
+  const extUint = gl.getExtension("OES_element_index_uint");
+  const $ = (id) => document.getElementById(id);
+  const QS = new URLSearchParams(location.search);
+  const NO_LOCK = QS.get("nolock") === "1";
+  const AUTO = QS.get("auto") === "1";
+  const DEMO = QS.get("demo") === "1";   // 自动拆一个方块（headless 点不了鼠标时的自检）
+
+  // 深度图分辨率（越大越细但越慢）。200×112 在 24 核机器上约 25 ms。
+  const DW = 200, DH = 112;
+  const MAX_Z = 12;          // 超过这个距离的深度丢弃
+  const VOXEL = 0.12;        // 体素边长（米）
+  const TRUNC = 0.24;        // TSDF 截断（2 体素）
+  const EYE = 1.62;
+  const SPEED = 3.0, RUN = 6.0;
+
+  // 材质色（近似 MC 观感）
+  const MAT = {
+    stone_bricks: [0.56, 0.56, 0.54], oak_planks: [0.64, 0.49, 0.31],
+    oak_log: [0.44, 0.34, 0.21], cobblestone: [0.43, 0.43, 0.43],
+    brick: [0.62, 0.35, 0.28], gravel: [0.52, 0.49, 0.47],
+    iron_block: [0.74, 0.75, 0.77], white_wool: [0.90, 0.90, 0.88],
+    grass_block_top: [0.42, 0.62, 0.30], mossy_cobblestone: [0.40, 0.48, 0.36],
+    sand: [0.82, 0.76, 0.58], deepslate: [0.30, 0.31, 0.33],
+    npc_skin: [0.93, 0.78, 0.64], npc_shirt: [0.78, 0.27, 0.24], npc_leg: [0.22, 0.26, 0.40],
+  };
+  const matColor = (m) => MAT[m] || [0.6, 0.6, 0.6];
+
+  // ─────────────────────────────────────────────────────────── 世界
+  function buildWorld(def) {
+    const w = { name: def.name, boxes: def.boxes.map((b) => b.slice()),
+      spawn: def.spawn, bounds: null };
+    rebuildWorld(w);
+    return w;
+  }
+
+  /**
+   * 一个方块 → 36 个顶点（6 面 × 2 三角 × 3 顶点），每顶点 11 float：
+   * pos3 + nrm3 + col3 + uv2。UV 用世界坐标平铺（MC 的做法），乘 uTexScale 控制贴图密度。
+   */
+  function pushBox(vtx, b) {
+    const x0=b[0], y0=b[1], z0=b[2], x1=b[3], y1=b[4], z1=b[5];
+    const c = matColor(b[6]);
+    const FACES = [
+      [[x0,y1,z0],[x0,y1,z1],[x1,y1,z1],[x1,y1,z0], 0, 1, 0],
+      [[x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1], 0,-1, 0],
+      [[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1], 0, 0, 1],
+      [[x1,y0,z0],[x0,y0,z0],[x0,y1,z0],[x1,y1,z0], 0, 0,-1],
+      [[x1,y0,z0],[x1,y0,z1],[x1,y1,z1],[x1,y1,z0], 1, 0, 0],
+      [[x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0],-1, 0, 0],
+    ];
+    for (const f of FACES) {
+      const ax = f[4] !== 0 ? 0 : (f[5] !== 0 ? 1 : 2);
+      for (const o of [0,1,2,0,2,3]) {
+        const P = f[o];
+        let u2, v2;
+        if (ax === 1) { u2 = P[0]; v2 = P[2]; }
+        else if (ax === 2) { u2 = P[0]; v2 = P[1]; }
+        else { u2 = P[2]; v2 = P[1]; }
+        vtx.push(P[0],P[1],P[2], f[4],f[5],f[6], c[0],c[1],c[2], u2, v2);
+      }
+    }
+  }
+
+  /** 方块列表变了就重建两份数据：求交用的 lo/hi，渲染用的顶点数组 */
+  function rebuildWorld(w) {
+    const n = w.boxes.length;
+    w.n = n;                       // 静态方块数（碰撞、射线求交只看这些）
+    w.nDyn = 0;                    // 动态方块数（NPC），每帧写在尾部
+    w.lo = new Float32Array((n + 8) * 3);
+    w.hi = new Float32Array((n + 8) * 3);
+    w.nAll = n;
+    const vtx = [];
+    let mnx = 1e9, mny = 1e9, mnz = 1e9, mxx = -1e9, mxy = -1e9, mxz = -1e9;
+    for (let i = 0; i < n; i++) {
+      const b = w.boxes[i];
+      for (let k = 0; k < 3; k++) { w.lo[i*3+k] = b[k]; w.hi[i*3+k] = b[k+3]; }
+      const x0=b[0], y0=b[1], z0=b[2], x1=b[3], y1=b[4], z1=b[5];
+      pushBox(vtx, b);
+      mnx=Math.min(mnx,b[0]); mny=Math.min(mny,b[1]); mnz=Math.min(mnz,b[2]);
+      mxx=Math.max(mxx,b[3]); mxy=Math.max(mxy,b[4]); mxz=Math.max(mxz,b[5]);
+    }
+    w.vtx = new Float32Array(vtx);
+    w.vpb = 36;                       // 每个盒子的顶点数（6 面 × 2 三角 × 3）
+    w.bounds = { lo:[mnx,mny,mnz], hi:[mxx,mxy,mxz] };
+  }
+
+  // ─────────────────────────────────────────────────────────── 深度（解析光线求交）
+  const DEPTH = new Float32Array(DW * DH);
+  function basis(yaw, pitch) {
+    const y = yaw * Math.PI / 180, p = pitch * Math.PI / 180;
+    const cy = Math.cos(y), sy = Math.sin(y), cp = Math.cos(p), sp = Math.sin(p);
+    const fwd = [-sy * cp, -sp, cy * cp];
+    const right = [-cy, 0, -sy];
+    return { fwd, right, up: [
+      right[1] * fwd[2] - right[2] * fwd[1],
+      right[2] * fwd[0] - right[0] * fwd[2],
+      right[0] * fwd[1] - right[1] * fwd[0],
+    ] };
+  }
+
+  const F = (DH / 2) / Math.tan(35 * Math.PI / 180);   // 竖直 70°
+  function renderDepth(w, cam, out) {
+    const DST = out || DEPTH;
+    const { fwd, right, up } = basis(cam.yaw, cam.pitch);
+    const ox = cam.pos[0], oy = cam.pos[1], oz = cam.pos[2];
+    const cx = DW / 2 - 0.5, cy = DH / 2 - 0.5;
+    const lo = w.lo, hi = w.hi, n = w.nAll;   // 含 NPC
+    let idx = 0, hits = 0;
+    for (let v = 0; v < DH; v++) {
+      const vv = (cy - v) / F;
+      for (let u = 0; u < DW; u++, idx++) {
+        const uu = (u - cx) / F;
+        const dx = uu * right[0] + vv * up[0] + fwd[0];
+        const dy = uu * right[1] + vv * up[1] + fwd[1];
+        const dz = uu * right[2] + vv * up[2] + fwd[2];
+        let best = 1e9;
+        for (let b = 0; b < n; b++) {
+          const i3 = b * 3;
+          let tn = -1e9, tf = 1e9;
+          // x
+          const lx = lo[i3], hx = hi[i3];
+          if (dx === 0) { if (ox < lx || ox > hx) continue; }
+          else {
+            const t0 = (lx - ox) / dx, t1 = (hx - ox) / dx;
+            tn = t0 < t1 ? t0 : t1; tf = t0 < t1 ? t1 : t0;
+          }
+          const ly = lo[i3 + 1], hy = hi[i3 + 1];
+          if (dy === 0) { if (oy < ly || oy > hy) continue; }
+          else {
+            const t0 = (ly - oy) / dy, t1 = (hy - oy) / dy;
+            const a = t0 < t1 ? t0 : t1, c = t0 < t1 ? t1 : t0;
+            if (a > tn) tn = a; if (c < tf) tf = c;
+          }
+          const lz = lo[i3 + 2], hz = hi[i3 + 2];
+          if (dz === 0) { if (oz < lz || oz > hz) continue; }
+          else {
+            const t0 = (lz - oz) / dz, t1 = (hz - oz) / dz;
+            const a = t0 < t1 ? t0 : t1, c = t0 < t1 ? t1 : t0;
+            if (a > tn) tn = a; if (c < tf) tf = c;
+          }
+          const t = tn > 1e-4 ? tn : 1e-4;
+          if (tf > t && t < best) best = t;
+        }
+        if (best < MAX_Z) { DST[idx] = best; hits++; }
+        else DST[idx] = 0;
+      }
+    }
+    return hits;
+  }
+
+  /**
+   * 从相机沿视线打一条射线，返回命中的方块和那一面的法向。
+   * 放/删方块全靠它。t 用同一套 slab 算法，和深度光栅保持一致。
+   */
+  function raycast(w, cam, maxT) {
+    const { fwd } = basis(cam.yaw, cam.pitch);
+    const ox = cam.pos[0], oy = cam.pos[1], oz = cam.pos[2];
+    const dx = fwd[0], dy = fwd[1], dz = fwd[2];
+    const lo = w.lo, hi = w.hi;
+    let best = maxT, bi = -1;
+    for (let i = 0; i < w.n; i++) {
+      const i3 = i * 3;
+      let tn = -1e9, tf = 1e9, ok = true;
+      for (let k = 0; k < 3; k++) {
+        const o = k === 0 ? ox : k === 1 ? oy : oz;
+        const d = k === 0 ? dx : k === 1 ? dy : dz;
+        const l = lo[i3 + k], h = hi[i3 + k];
+        if (Math.abs(d) < 1e-9) { if (o < l || o > h) { ok = false; break; } }
+        else {
+          const t0 = (l - o) / d, t1 = (h - o) / d;
+          const a = t0 < t1 ? t0 : t1, c = t0 < t1 ? t1 : t0;
+          if (a > tn) tn = a; if (c < tf) tf = c;
+        }
+      }
+      if (!ok) continue;
+      const t = tn > 1e-4 ? tn : 1e-4;
+      if (tf > t && t < best) { best = t; bi = i; }
+    }
+    if (bi < 0) return null;
+    // 命中点贴在哪一面上 → 该面的法向
+    const i3 = bi * 3;
+    const px = ox + dx * best, py = oy + dy * best, pz = oz + dz * best;
+    let n = [0, 1, 0], bestD = 1e9;
+    const cand = [
+      [px - lo[i3], [-1, 0, 0]], [hi[i3] - px, [1, 0, 0]],
+      [py - lo[i3+1], [0, -1, 0]], [hi[i3+1] - py, [0, 1, 0]],
+      [pz - lo[i3+2], [0, 0, -1]], [hi[i3+2] - pz, [0, 0, 1]],
+    ];
+    for (const [d, nn] of cand) if (d < bestD) { bestD = d; n = nn; }
+    return { t: best, box: bi, normal: n, point: [px, py, pz] };
+  }
+
+  // ─────────────────────────────────────────────────────────── NPC（会动的人）
+  //
+  // 它存在的意义不是"场景里有个路人"，而是**测动态物体对建图的影响**：
+  // 不遮 → 会在地图里留一串拖影；遮住 → 干净。
+  // 遮罩用「两次深度求差」：渲一遍含 NPC、再渲一遍不含，差得多的像素就是动态像素。
+  // 这正是真实系统判动态的办法（比 YOLO 更通用，MC 里的怪也能抓）。
+  const NPC = {
+    on: true, ignore: true,
+    x0: 2.8, z0: 1.8, x1: 2.8, z1: 5.2,
+    speed: 0.7, t: 0, n: 0, mats: [],
+    pos: [0, 0, 0],
+    lo: new Float32Array(8 * 3), hi: new Float32Array(8 * 3),
+    buf: null, vtx: new Float32Array(8 * 36 * 11),
+  };
+
+  function updateNPC(dt, w) {
+    NPC.n = 0;
+    w.nAll = w.n;
+    if (!NPC.on) return;
+    NPC.t += dt;
+    const L = Math.hypot(NPC.x1 - NPC.x0, NPC.z1 - NPC.z0) || 1;
+    let s = (NPC.t * NPC.speed) % (2 * L);
+    if (s > L) s = 2 * L - s;
+    const k = s / L;
+    const x = NPC.x0 + (NPC.x1 - NPC.x0) * k;
+    const z = NPC.z0 + (NPC.z1 - NPC.z0) * k;
+    NPC.pos[0] = x; NPC.pos[2] = z;
+    const sw = Math.sin(NPC.t * 7.0) * 0.13;
+    const B = [
+      [x - 0.11, 1.42, z - 0.11, x + 0.11, 1.70, z + 0.11, "npc_skin"],
+      [x - 0.20, 0.74, z - 0.12, x + 0.20, 1.42, z + 0.12, "npc_shirt"],
+      [x - 0.15, 0.00, z - 0.10 + sw, x - 0.02, 0.74, z + 0.10 + sw, "npc_leg"],
+      [x + 0.02, 0.00, z - 0.10 - sw, x + 0.15, 0.74, z + 0.10 - sw, "npc_leg"],
+    ];
+    // 写进 lo/hi 的尾部槽位（渲染/求交共用一套数据，省得分两段循环）
+    for (let i = 0; i < B.length; i++) {
+      const o = (w.n + i) * 3;
+      for (let k2 = 0; k2 < 3; k2++) { w.lo[o + k2] = B[i][k2]; w.hi[o + k2] = B[i][k2 + 3]; }
+    }
+    w.nDyn = B.length;
+    w.nAll = w.n + B.length;
+    NPC.n = B.length;
+    // 顶点（4 个盒子，每帧重算，很便宜）
+    const v = [];
+    for (const b of B) pushBox(v, b);
+    NPC.mats = B.map((b) => b[6]);
+    NPC.vtx.set(v);
+    if (!NPC.buf) NPC.buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, NPC.buf);
+    gl.bufferData(gl.ARRAY_BUFFER, NPC.vtx.subarray(0, v.length), gl.DYNAMIC_DRAW);
+  }
+
+  /** 两次深度求差 → 动态像素掩膜 */
+  const DEPTH_S = new Float32Array(DW * DH);
+  const DYN_MASK = new Uint8Array(DW * DH);
+  function buildDynMask(w, cam) {
+    const save = w.nAll;
+    w.nAll = w.n;                       // 只渲静态
+    renderDepth(w, cam, DEPTH_S);
+    w.nAll = save;
+    let cnt = 0;
+    for (let i = 0; i < DEPTH.length; i++) {
+      const a = DEPTH[i], b = DEPTH_S[i];
+      // 有 NPC 的地方，要么多了个近面，要么把它后面的东西挡住了
+      const diff = (a > 0 && b > 0) ? Math.abs(a - b) : (a > 0 ? 1 : 0);
+      const m = diff > 0.12 ? 1 : 0;
+      DYN_MASK[i] = m; cnt += m;
+    }
+    return cnt;
+  }
+
+  // ─────────────────────────────────────────────────────────── 动态物体的 3D 定位
+  //
+  // 掩膜只回答"这些像素别信"，**不回答"那是什么、在哪"**。
+  // 要给上层（LLM / 规划器）用，得把像素反投影回世界：
+  //   连通域（把一个人从背景里分出来）→ 反投影 → AABB + 质心 → 跨帧匹配估速度。
+  // 全程不需要 YOLO —— 几何本身就带位置。YOLO 补的是"类别"和"站着不动的人"。
+  const DYN_OBJ = [];
+  let objSeq = 1;
+
+  function detectDynamicObjects(cam, dt) {
+    const N = DW * DH;
+    const label = new Int32Array(N).fill(-1);
+    const comps = [];
+    const stack = [];
+    for (let i = 0; i < N; i++) {
+      if (!DYN_MASK[i] || label[i] >= 0) continue;
+      const id = comps.length;
+      stack.length = 0; stack.push(i); label[i] = id;
+      const px = [];
+      while (stack.length) {
+        const j = stack.pop(); px.push(j);
+        const x = j % DW, y = (j / DW) | 0;
+        if (x > 0) { const k = j - 1; if (DYN_MASK[k] && label[k] < 0) { label[k] = id; stack.push(k); } }
+        if (x + 1 < DW) { const k = j + 1; if (DYN_MASK[k] && label[k] < 0) { label[k] = id; stack.push(k); } }
+        if (y > 0) { const k = j - DW; if (DYN_MASK[k] && label[k] < 0) { label[k] = id; stack.push(k); } }
+        if (y + 1 < DH) { const k = j + DW; if (DYN_MASK[k] && label[k] < 0) { label[k] = id; stack.push(k); } }
+      }
+      if (px.length >= 20) comps.push(px);      // 太小的当噪声
+    }
+
+    const { fwd, right, up } = basis(cam.yaw, cam.pitch);
+    const cx = DW / 2 - 0.5, cy = DH / 2 - 0.5;
+    const camX = cam.pos[0], camY = cam.pos[1], camZ = cam.pos[2];
+    const det = [];
+    for (const px of comps) {
+      let mnx = 1e9, mny = 1e9, mnz = 1e9, mxx = -1e9, mxy = -1e9, mxz = -1e9;
+      let sx = 0, sy = 0, sz = 0, cnt = 0, dmin = 1e9, dsum = 0;
+      for (const j of px) {
+        const Z = DEPTH[j];
+        if (!(Z > 0.2 && Z < MAX_Z)) continue;
+        const u = j % DW, v = (j / DW) | 0;
+        const uu = (u - cx) / F, vv = (cy - v) / F;
+        const dx = uu * right[0] + vv * up[0] + fwd[0];
+        const dy = uu * right[1] + vv * up[1] + fwd[1];
+        const dz = uu * right[2] + vv * up[2] + fwd[2];
+        const wx = camX + dx * Z, wy = camY + dy * Z, wz = camZ + dz * Z;
+        if (wx < mnx) mnx = wx; if (wx > mxx) mxx = wx;
+        if (wy < mny) mny = wy; if (wy > mxy) mxy = wy;
+        if (wz < mnz) mnz = wz; if (wz > mxz) mxz = wz;
+        sx += wx; sy += wy; sz += wz; cnt++;
+        if (Z < dmin) dmin = Z;
+        dsum += Z;
+      }
+      if (cnt < 12) continue;
+      det.push({
+        c: [sx / cnt, sy / cnt, sz / cnt],
+        lo: [mnx, mny, mnz], hi: [mxx, mxy, mxz],
+        nPix: cnt, dist: dsum / cnt, near: dmin,
+      });
+    }
+
+    // 跨帧匹配：质心最近且 < 1.5 m 的算同一个
+    const keep = new Set();
+    for (const d of det) {
+      let best = null, bestD = 1.5;
+      for (const o of DYN_OBJ) {
+        if (keep.has(o.id)) continue;
+        const dd = Math.hypot(o.c[0] - d.c[0], o.c[1] - d.c[1], o.c[2] - d.c[2]);
+        if (dd < bestD) { bestD = dd; best = o; }
+      }
+      if (best) {
+        keep.add(best.id);
+        const vx = (d.c[0] - best.c[0]) / Math.max(dt, 0.02);
+        const vz = (d.c[2] - best.c[2]) / Math.max(dt, 0.02);
+        best.vx = best.vx * 0.6 + vx * 0.4;         // 平滑，别让单帧噪声带偏
+        best.vz = best.vz * 0.6 + vz * 0.4;
+        best.c = d.c; best.lo = d.lo; best.hi = d.hi;
+        best.nPix = d.nPix; best.dist = d.dist; best.near = d.near;
+        best.t = performance.now();
+        const nowMs = best.t;
+        best.hist.push([d.c[0], d.c[2], nowMs]);
+        if (best.hist.length > 10) best.hist.shift();
+        // 速度用**最近几帧的首尾差分**，比相邻帧稳；太近（<0.15 s）就不更新，避免除爆
+        const h = best.hist;
+        if (h.length >= 3) {
+          const a = h[0], b = h[h.length - 1];
+          const dts = (b[2] - a[2]) / 1000;
+          if (dts > 0.15) {
+            const nvx = (b[0] - a[0]) / dts, nvz = (b[1] - a[1]) / dts;
+            best.vx = best.vx * 0.55 + nvx * 0.45;
+            best.vz = best.vz * 0.55 + nvz * 0.45;
+          }
+        }
+      } else {
+        DYN_OBJ.push({
+          id: objSeq++, c: d.c, lo: d.lo, hi: d.hi, vx: 0, vz: 0,
+          nPix: d.nPix, dist: d.dist, near: d.near, t: performance.now(),
+          born: performance.now(), hist: [[d.c[0], d.c[2], performance.now()]],
+        });
+      }
+    }
+    // 寿命：0.8 s 没看到就丢
+    const now = performance.now();
+    for (let i = DYN_OBJ.length - 1; i >= 0; i--) {
+      if (now - DYN_OBJ[i].t > 800) DYN_OBJ.splice(i, 1);
+    }
+  }
+
+  /**
+   * 按当前速度预测 T 秒后它会在哪，并判断会不会挡到"我往前走"这条路。
+   * 这是**规划器真正需要的那一维信息** —— 点云描述不了"它要往哪走"。
+   */
+  const PRED_T = 1.6;          // 预测前瞻（秒）
+  const MY_STEP = 4.8;         // 我以 3 m/s 走 1.6 s 的距离
+  function threatOf(o, cam) {
+    const px = o.c[0] + o.vx * PRED_T;
+    const pz = o.c[2] + o.vz * PRED_T;
+    const { fwd, right } = basis(cam.yaw, 0);
+    const dx = px - cam.pos[0], dz = pz - cam.pos[2];
+    const along = dx * fwd[0] + dz * fwd[2];
+    const lat = dx * right[0] + dz * right[2];
+    if (along < 0.3) return { level: "behind", along, lat, px, pz };
+    if (along < MY_STEP && Math.abs(lat) < 0.95) return { level: "block", along, lat, px, pz };
+    if (along < MY_STEP) return { level: "near", along, lat, px, pz };
+    return { level: "far", along, lat, px, pz };
+  }
+
+  /** 把 DYN_OBJ 翻成一句话，给 LLM 吃（只放 affordance，不放坐标点云） */
+  function describeObjects(cam) {
+    if (!DYN_OBJ.length) return "视野内没有移动物体";
+    return DYN_OBJ.map((o) => {
+      const dx = o.c[0] - cam.pos[0], dz = o.c[2] - cam.pos[2];
+      const d = Math.hypot(dx, dz);
+      // 相对朝向：正 = 在你右手边
+      const rel = Math.atan2(-dx, dz) * 180 / Math.PI - cam.yaw;
+      const relD = ((rel + 540) % 360) - 180;
+      const side = Math.abs(relD) < 12 ? "正前方"
+        : (relD > 0 ? `偏右 ${relD.toFixed(0)}°` : `偏左 ${(-relD).toFixed(0)}°`);
+      const h = (o.hi[1] - o.lo[1]).toFixed(1);
+      const w = Math.max(o.hi[0] - o.lo[0], o.hi[2] - o.lo[2]).toFixed(1);
+      const sp = Math.hypot(o.vx, o.vz);
+      // 朝你还是走开
+      let move = "";
+      if (sp > 0.15) {
+        const towards = (o.vx * -dx + o.vz * -dz) / (sp * Math.max(d, 0.1));
+        move = towards > 0.3 ? `，朝你走近 ${sp.toFixed(1)} m/s`
+          : (towards < -0.3 ? `，正在走开 ${sp.toFixed(1)} m/s` : `，横着走 ${sp.toFixed(1)} m/s`);
+      } else move = "，站着不动";
+      const th = threatOf(o, cam);
+      let risk = "";
+      if (th.level === "block") {
+        risk = `；⚠ 按当前速度 ${PRED_T} s 后会挡在你正前方 ${th.along.toFixed(1)} m`;
+      } else if (th.level === "near") {
+        risk = `；${PRED_T} s 后会到你${th.lat > 0 ? "右" : "左"}前方 ${Math.abs(th.lat).toFixed(1)} m`;
+      } else if (th.level === "behind") {
+        risk = "；在你身后，不用管";
+      }
+      return `${d.toFixed(1)} m ${side} 有个物体（约 ${h} m 高 / ${w} m 宽）${move}${risk}`;
+    }).join("；");
+  }
+
+  // ─────────────────────────────────────────────────────────── TSDF（与 tsdf.js 同源）
+  const BLOCK = 16, BVOX = 4096;
+  const KEY_OFF = 512, KEY_SPAN = 1024;
+  function blockKey(bx, by, bz) {
+    const x = bx + KEY_OFF, y = by + KEY_OFF, z = bz + KEY_OFF;
+    if (x < 0 || y < 0 || z < 0 || x >= KEY_SPAN || y >= KEY_SPAN || z >= KEY_SPAN) return -1;
+    return (x * KEY_SPAN + y) * KEY_SPAN + z;
+  }
+  class Tsdf {
+    constructor() {
+      this.cap = 256;
+      this.sdf = new Int16Array(this.cap * BVOX);
+      this.wht = new Uint8Array(this.cap * BVOX);
+      this.blocks = new Map(); this.meta = new Map(); this.free = [];
+      this.used = 0; this.frame = 0;
+    }
+    grow(need) {
+      if (need <= this.cap) return;
+      const cap = Math.max(this.cap * 2, need);
+      const s = new Int16Array(cap * BVOX), w = new Uint8Array(cap * BVOX);
+      s.set(this.sdf.subarray(0, this.used * BVOX));
+      w.set(this.wht.subarray(0, this.used * BVOX));
+      this.sdf = s; this.wht = w; this.cap = cap;
+    }
+    slot(bx, by, bz, create) {
+      const k = blockKey(bx, by, bz);
+      if (k < 0) return -1;
+      const s = this.blocks.get(k);
+      if (s !== undefined) return s;
+      if (!create) return -1;
+      let slot;
+      if (this.free.length) slot = this.free.pop();
+      else { slot = this.used++; this.grow(slot + 1); }
+      const base = slot * BVOX;
+      this.sdf.fill(0, base, base + BVOX);
+      this.wht.fill(0, base, base + BVOX);
+      this.blocks.set(k, slot);
+      this.meta.set(slot, { bx, by, bz });
+      return slot;
+    }
+    integrate(cam) {
+      const { fwd, right, up } = basis(cam.yaw, cam.pitch);
+      const ox = cam.pos[0], oy = cam.pos[1], oz = cam.pos[2];
+      const vs = VOXEL, mu = TRUNC, invVs = 1 / vs;
+      const S = this.sdf, W = this.wht, blocks = this.blocks, meta = this.meta;
+      const cx = DW / 2 - 0.5, cy = DH / 2 - 0.5;
+      let rays = 0;
+      for (let v = 0; v < DH; v++) {
+        const vv = (cy - v) / F;
+        for (let u = 0; u < DW; u++) {
+          if (NPC.n && NPC.ignore && DYN_MASK[v * DW + u]) continue;
+          const Z = DEPTH[v * DW + u];
+          if (!(Z > 0.3 && Z < MAX_Z)) continue;
+          rays++;
+          const uu = (u - cx) / F;
+          const dx = uu * right[0] + vv * up[0] + fwd[0];
+          const dy = uu * right[1] + vv * up[1] + fwd[1];
+          const dz = uu * right[2] + vv * up[2] + fwd[2];
+          // 掠射面（地板、天花板、斜看的墙角）上 0.1 m 的垂直距离对应 0.1/sinθ 的深度差，
+          // θ 小的时候远超 mu ⇒ 只有一侧有数据 ⇒ 出不了零交叉 ⇒ 整片漏重建。
+          // 用深度梯度估出表面倾角，把截断折成垂直距离（离线条目里 commit 过 65%→93%）。
+          let slopeK = 1;
+          {
+            let du = 0, dv = 0;
+            if (u > 0 && u + 1 < DW) {
+              const a = DEPTH[v * DW + u + 1], b = DEPTH[v * DW + u - 1];
+              if (a > 0 && b > 0) du = (a - b) * 0.5;
+            }
+            if (v > 0 && v + 1 < DH) {
+              const a = DEPTH[(v + 1) * DW + u], b = DEPTH[(v - 1) * DW + u];
+              if (a > 0 && b > 0) dv = (a - b) * 0.5;
+            }
+            if (du !== 0 || dv !== 0) {
+              const nx = -du * F, ny = -dv * F;
+              const nn = Math.sqrt(nx * nx + ny * ny + 1);
+              const nd = Math.abs(nx * uu + ny * vv + 1) / nn;
+              slopeK = nd > 0.5 ? (nd < 1 ? nd : 1) : 0.5;   // 最多放宽 2 倍
+            }
+          }
+          const muK = mu / slopeK;
+          let ta = Z - muK; const tb = Z + muK;
+          if (ta < 0) ta = 0;
+          const px = ox + dx * ta, py = oy + dy * ta, pz = oz + dz * ta;
+          let vx = Math.floor(px * invVs), vy = Math.floor(py * invVs), vz = Math.floor(pz * invVs);
+          const ddx = dx * invVs, ddy = dy * invVs, ddz = dz * invVs;
+          const sx = ddx > 0 ? 1 : -1, sy = ddy > 0 ? 1 : -1, sz = ddz > 0 ? 1 : -1;
+          const adx = Math.abs(ddx), ady = Math.abs(ddy), adz = Math.abs(ddz);
+          const tdx = adx > 1e-12 ? 1 / adx : Infinity;
+          const tdy = ady > 1e-12 ? 1 / ady : Infinity;
+          const tdz = adz > 1e-12 ? 1 / adz : Infinity;
+          let tmx = adx > 1e-12 ? ((sx > 0 ? vx + 1 : vx) - px * invVs) / ddx : Infinity;
+          let tmy = ady > 1e-12 ? ((sy > 0 ? vy + 1 : vy) - py * invVs) / ddy : Infinity;
+          let tmz = adz > 1e-12 ? ((sz > 0 ? vz + 1 : vz) - pz * invVs) / ddz : Infinity;
+          if (tmx < 0) tmx = 0; if (tmy < 0) tmy = 0; if (tmz < 0) tmz = 0;
+          let dv = ((vx + 0.5) * vs - ox) * fwd[0] + ((vy + 0.5) * vs - oy) * fwd[1]
+                 + ((vz + 0.5) * vs - oz) * fwd[2];
+          const sdx = vs * fwd[0] * sx, sdy = vs * fwd[1] * sy, sdz = vs * fwd[2] * sz;
+          let ck = -2, cb = 0;
+          for (;;) {
+            const tm = tmx < tmy ? (tmx < tmz ? tmx : tmz) : (tmy < tmz ? tmy : tmz);
+            if (!(tm <= tb)) break;
+            const dist = (Z - dv) * slopeK;
+            if (dist < mu && dist > -mu) {
+              const bx = vx >> 4, by = vy >> 4, bz = vz >> 4;
+              const key = blockKey(bx, by, bz);
+              if (key !== ck) {
+                const sl = this.slot(bx, by, bz, true);
+                if (sl < 0) break;
+                ck = key; cb = sl * BVOX;
+              }
+              const i2 = cb + ((vy & 15) << 8) + ((vz & 15) << 4) + (vx & 15);
+              const sNew = (dist / mu) * 32767;
+              let w0 = W[i2];
+              if (w0 > 0 && (sNew > 0) !== (S[i2] > 0) && Math.abs(S[i2]) > 14745) {
+                w0 = w0 >> 1; W[i2] = w0;
+              }
+              if (w0 === 0) { S[i2] = sNew; W[i2] = 1; }
+              else {
+                S[i2] = (S[i2] * w0 + sNew) / (w0 + 1);
+                W[i2] = w0 + 1 > 255 ? 255 : w0 + 1;
+              }
+            }
+            if (tmx <= tmy && tmx <= tmz) { vx += sx; tmx += tdx; dv += sdx; }
+            else if (tmy <= tmz) { vy += sy; tmy += tdy; dv += sdy; }
+            else { vz += sz; tmz += tdz; dv += sdz; }
+          }
+        }
+      }
+      this.frame++;
+      this.carve(cam);
+      return rays;
+    }
+
+    /**
+     * 自由空间侵蚀：沿光线把"表面前方"的已分配体素打折，<=1 就清成**未知**（W=0）。
+     * 不清成"自由"——那会在实体内部造符号翻转、长出新面（离线版实测 570→765）。
+     * 没有这一步，拆掉的方块会在地图里永远留一堵幽灵墙。
+     */
+    carve(cam) {
+      const { fwd, right, up } = basis(cam.yaw, cam.pitch);
+      const ox = cam.pos[0], oy = cam.pos[1], oz = cam.pos[2];
+      const vs = VOXEL, invVs = 1 / vs, mu = TRUNC;
+      const S = this.sdf, W = this.wht, blocks = this.blocks;
+      const cx = DW / 2 - 0.5, cy = DH / 2 - 0.5;
+      for (let v = 0; v < DH; v += 2) {
+        const vv = (cy - v) / F;
+        for (let u = 0; u < DW; u += 2) {
+          const Z = DEPTH[v * DW + u];
+          if (!(Z > 0.4 && Z < MAX_Z)) continue;
+          const uu = (u - cx) / F;
+          const dx = uu * right[0] + vv * up[0] + fwd[0];
+          const dy = uu * right[1] + vv * up[1] + fwd[1];
+          const dz = uu * right[2] + vv * up[2] + fwd[2];
+          const L = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          const tEnd = Z - 1.5 * mu;
+          if (tEnd <= 0) continue;
+          const step = (1.2 * vs) / L;
+          let ck = -2, cb = -1;
+          for (let t = 0.3; t < tEnd; t += step) {
+            const vx = Math.floor((ox + dx * t) * invVs);
+            const vy = Math.floor((oy + dy * t) * invVs);
+            const vz = Math.floor((oz + dz * t) * invVs);
+            const key = blockKey(vx >> 4, vy >> 4, vz >> 4);
+            if (key !== ck) {
+              const sl = blocks.get(key);
+              ck = key; cb = sl === undefined ? -1 : sl * BVOX;
+            }
+            if (cb < 0) continue;
+            const i2 = cb + ((vy & 15) << 8) + ((vz & 15) << 4) + (vx & 15);
+            const w0 = W[i2];
+            if (!w0 || S[i2] >= 0) continue;
+            const nw = w0 >> 1;
+            if (nw <= 1) { W[i2] = 0; S[i2] = 0; }
+            else W[i2] = nw;
+          }
+        }
+      }
+    }
+    /** 三线性插值 sdf（米）；无数据 → NaN */
+    at(vx, vy, vz) {
+      const sl = this.slot(vx >> 4, vy >> 4, vz >> 4, false);
+      if (sl < 0) return NaN;
+      const i = sl * BVOX + ((vy & 15) << 8) + ((vz & 15) << 4) + (vx & 15);
+      return this.wht[i] ? (this.sdf[i] / 32767) * TRUNC : NaN;
+    }
+    sdfWorld(x, y, z) {
+      const gx = x / VOXEL - 0.5, gy = y / VOXEL - 0.5, gz = z / VOXEL - 0.5;
+      const x0 = Math.floor(gx), y0 = Math.floor(gy), z0 = Math.floor(gz);
+      const fx = gx - x0, fy = gy - y0, fz = gz - z0;
+      let acc = 0, wsum = 0;
+      for (let c = 0; c < 8; c++) {
+        const ax = c & 1, ay = (c >> 1) & 1, az = (c >> 2) & 1;
+        const s = this.at(x0 + ax, y0 + ay, z0 + az);
+        if (Number.isNaN(s)) continue;
+        const w = (ax ? fx : 1 - fx) * (ay ? fy : 1 - fy) * (az ? fz : 1 - fz);
+        acc += s * w; wsum += w;
+      }
+      return wsum > 0.05 ? acc / wsum : NaN;
+    }
+    gradient(x, y, z) {
+      const e = VOXEL;
+      const gx = this.sdfWorld(x + e, y, z) - this.sdfWorld(x - e, y, z);
+      const gy = this.sdfWorld(x, y + e, z) - this.sdfWorld(x, y - e, z);
+      const gz = this.sdfWorld(x, y, z + e) - this.sdfWorld(x, y, z - e);
+      const n = Math.sqrt(gx * gx + gy * gy + gz * gz);
+      if (!(n > 1e-9)) return [0, 1, 0];
+      return [gx / n, gy / n, gz / n];
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────── Surface Nets（与 surface.js 同源）
+  const EDGES = [[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+  const QCELLS = [
+    [[0,0,0],[0,-1,0],[0,-1,-1],[0,0,-1]],
+    [[0,0,0],[0,0,-1],[-1,0,-1],[-1,0,0]],
+    [[0,0,0],[-1,0,0],[-1,-1,0],[0,-1,0]],
+  ];
+  const COFF = 1 << 16, CSPAN = 1 << 17;
+  const cellKey = (x, y, z) => ((x + COFF) * CSPAN + (y + COFF)) * CSPAN + (z + COFF);
+
+  function extractMesh(t) {
+    const t0 = performance.now();
+    const vs = VOXEL, S = t.sdf, W = t.wht, meta = t.meta;
+    const cacheK = new Int32Array(4).fill(-99999), cacheB = new Int32Array(4).fill(0);
+    let cacheN = 0;
+    const lookup = (bx, by, bz) => {
+      const k = blockKey(bx, by, bz);
+      for (let i = 0; i < cacheN; i++) if (cacheK[i] === k) return cacheB[i];
+      const sl = t.blocks.get(k);
+      const base = sl === undefined ? -1 : sl * BVOX;
+      if (cacheN < 4) { cacheK[cacheN] = k; cacheB[cacheN] = base; cacheN++; }
+      else { cacheK[3] = k; cacheB[3] = base; }
+      return base;
+    };
+    const at = (vx, vy, vz) => {
+      const base = lookup(vx >> 4, vy >> 4, vz >> 4);
+      if (base < 0) return NaN;
+      const i = base + ((vy & 15) << 8) + ((vz & 15) << 4) + (vx & 15);
+      return W[i] ? S[i] : NaN;
+    };
+    const cellIdx = new Map();
+    const px = [], py = [], pz = [];
+    for (const [slot, m] of meta) {
+      const base = slot * BVOX;
+      const bx0 = m.bx * BLOCK, by0 = m.by * BLOCK, bz0 = m.bz * BLOCK;
+      cacheN = 0;
+      for (let lz = 0; lz < BLOCK; lz++) for (let ly = 0; ly < BLOCK; ly++) {
+        const row = base + (ly << 8) + (lz << 4);
+        for (let lx = 0; lx < BLOCK; lx++) {
+          if (W[row + lx] < 1) continue;
+          const vx = bx0 + lx, vy = by0 + ly, vz = bz0 + lz;
+          let anyP = false, anyN = false, ok = true;
+          const c = new Array(8);
+          for (let k = 0; k < 8; k++) {
+            const s = at(vx + (k & 1), vy + ((k >> 1) & 1), vz + ((k >> 2) & 1));
+            if (Number.isNaN(s)) { ok = false; break; }
+            c[k] = s; if (s > 0) anyP = true; else anyN = true;
+          }
+          if (!ok || !anyP || !anyN) continue;
+          let sx2 = 0, sy2 = 0, sz2 = 0, cnt = 0;
+          for (let e = 0; e < 12; e++) {
+            const a = EDGES[e][0], b = EDGES[e][1];
+            const sa = c[a], sb = c[b];
+            if ((sa > 0) === (sb > 0)) continue;
+            const tt = sa / (sa - sb);
+            const ax0 = a & 1, ay0 = (a >> 1) & 1, az0 = (a >> 2) & 1;
+            const bx1 = b & 1, by1 = (b >> 1) & 1, bz1 = (b >> 2) & 1;
+            sx2 += ax0 + (bx1 - ax0) * tt;
+            sy2 += ay0 + (by1 - ay0) * tt;
+            sz2 += az0 + (bz1 - az0) * tt;
+            cnt++;
+          }
+          if (!cnt) continue;
+          cellIdx.set(cellKey(vx, vy, vz), px.length);
+          // 🔴 +0.5：格点 vx 的体素中心在 (vx+0.5)·vs，漏了整个面平移半个体素
+          px.push((vx + 0.5 + sx2 / cnt) * vs);
+          py.push((vy + 0.5 + sy2 / cnt) * vs);
+          pz.push((vz + 0.5 + sz2 / cnt) * vs);
+        }
+      }
+    }
+    const nv = px.length;
+    const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3);
+    for (let i = 0; i < nv; i++) {
+      pos[i * 3] = px[i]; pos[i * 3 + 1] = py[i]; pos[i * 3 + 2] = pz[i];
+      const g = t.gradient(px[i], py[i], pz[i]);
+      nrm[i * 3] = g[0]; nrm[i * 3 + 1] = g[1]; nrm[i * 3 + 2] = g[2];
+    }
+    const quads = [];
+    for (const [slot, m] of meta) {
+      const base = slot * BVOX;
+      const bx0 = m.bx * BLOCK, by0 = m.by * BLOCK, bz0 = m.bz * BLOCK;
+      cacheN = 0;
+      for (let lz = 0; lz < BLOCK; lz++) for (let ly = 0; ly < BLOCK; ly++) {
+        const row = base + (ly << 8) + (lz << 4);
+        for (let lx = 0; lx < BLOCK; lx++) {
+          if (W[row + lx] < 1) continue;
+          const vx = bx0 + lx, vy = by0 + ly, vz = bz0 + lz;
+          const s0 = S[row + lx];
+          for (let a = 0; a < 3; a++) {
+            const s1 = at(vx + (a === 0), vy + (a === 1), vz + (a === 2));
+            if (Number.isNaN(s1)) continue;
+            if ((s0 > 0) === (s1 > 0)) continue;
+            const off = QCELLS[a];
+            let ok = true;
+            const ids = [];
+            for (let q = 0; q < 4; q++) {
+              const id = cellIdx.get(cellKey(vx + off[q][0], vy + off[q][1], vz + off[q][2]));
+              if (id === undefined) { ok = false; break; }
+              ids.push(id);
+            }
+            if (ok) quads.push(ids[0], ids[1], ids[2], ids[3]);
+          }
+        }
+      }
+    }
+    const idx = nv < 65536 ? new Uint16Array(quads.length / 4 * 6) : new Uint32Array(quads.length / 4 * 6);
+    for (let q = 0, k = 0; q < quads.length; q += 4, k += 6) {
+      idx[k] = quads[q]; idx[k + 1] = quads[q + 1]; idx[k + 2] = quads[q + 2];
+      idx[k + 3] = quads[q]; idx[k + 4] = quads[q + 2]; idx[k + 5] = quads[q + 3];
+    }
+    return { nv, pos, nrm, idx, ntri: idx.length / 3, ms: performance.now() - t0 };
+  }
+
+  // ─────────────────────────────────────────────────────────── WebGL
+  function prog(vs, fs) {
+    const p = gl.createProgram();
+    for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS))
+        throw new Error(gl.getShaderInfoLog(sh) || "shader");
+      gl.attachShader(p, sh);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+      throw new Error(gl.getProgramInfoLog(p) || "link");
+    return p;
+  }
+  const solidProg = prog(
+    `attribute vec3 aPos; attribute vec3 aNrm; attribute vec3 aCol; attribute vec2 aUV;
+     uniform mat4 uMVP; uniform float uTexScale;
+     varying vec3 vN; varying vec3 vC; varying vec3 vW; varying vec2 vUV;
+     void main(){ vN=aNrm; vC=aCol; vW=aPos; vUV=aUV*uTexScale;
+       gl_Position = uMVP*vec4(aPos,1.0); }`,
+    `precision mediump float; varying vec3 vN; varying vec3 vC; varying vec3 vW; varying vec2 vUV;
+     uniform float uAlpha; uniform vec3 uEye; uniform sampler2D uTex;
+     void main(){
+       vec3 n = normalize(vN);
+       // 太阳 + 头顶补光 + **头灯**：第一人称走在走廊里没有头灯会全黑，
+       // 而且头灯贴着视线，正好把"正在看的那面墙"照亮，扫描感也强。
+       vec3 L = normalize(vec3(-0.42, 0.80, -0.42));
+       float sun = max(dot(n, L), 0.0) * 0.45;
+       float sky = 0.34 + 0.24 * max(n.y, 0.0);
+       vec3 toEye = normalize(uEye - vW);
+       float lamp = max(dot(n, toEye), 0.0);
+       lamp = lamp * lamp * 0.85;                 // 收窄一点，像手电筒
+       vec3 albedo = texture2D(uTex, vUV).rgb * vC * 1.35;
+       vec3 c = albedo * (sky + sun + lamp);
+       gl_FragColor = vec4(min(c, vec3(1.0)), uAlpha);
+     }`);
+  const uS = {
+    mvp: gl.getUniformLocation(solidProg, "uMVP"),
+    alpha: gl.getUniformLocation(solidProg, "uAlpha"),
+    eye: gl.getUniformLocation(solidProg, "uEye"),
+    tex: gl.getUniformLocation(solidProg, "uTex"),
+    texScale: gl.getUniformLocation(solidProg, "uTexScale"),
+  };
+  const aS = {
+    pos: gl.getAttribLocation(solidProg, "aPos"),
+    nrm: gl.getAttribLocation(solidProg, "aNrm"),
+    col: gl.getAttribLocation(solidProg, "aCol"),
+    uv: gl.getAttribLocation(solidProg, "aUV"),
+  };
+
+  // 线框：只用来画动态物体的 3D 包围盒 —— 让"AI 知道的"变成看得见的
+  const lineProg = prog(
+    `attribute vec3 aPos; uniform mat4 uMVP;
+     void main(){ gl_Position = uMVP*vec4(aPos,1.0); }`,
+    `precision mediump float; uniform vec3 uColor;
+     void main(){ gl_FragColor = vec4(uColor, 1.0); }`);
+  const aL = { pos: gl.getAttribLocation(lineProg, "aPos") };
+  const uL = { mvp: gl.getUniformLocation(lineProg, "uMVP"),
+    color: gl.getUniformLocation(lineProg, "uColor") };
+  let objBuf = null, objN = 0;
+
+  /** 每帧把 DYN_OBJ 的 AABB 展开成 12 条边 */
+  function buildObjLines() {
+    const v = [];
+    const E = [[0,1],[1,3],[3,2],[2,0],[4,5],[5,7],[7,6],[6,4],
+               [0,4],[1,5],[2,6],[3,7]];
+    for (const o of DYN_OBJ) {
+      const c = [[o.lo[0],o.lo[1],o.lo[2]],[o.hi[0],o.lo[1],o.lo[2]],
+                 [o.lo[0],o.hi[1],o.lo[2]],[o.hi[0],o.hi[1],o.lo[2]],
+                 [o.lo[0],o.lo[1],o.hi[2]],[o.hi[0],o.lo[1],o.hi[2]],
+                 [o.lo[0],o.hi[1],o.hi[2]],[o.hi[0],o.hi[1],o.hi[2]]];
+      for (const [a, b] of E) v.push(...c[a], ...c[b]);
+    }
+    // 轨迹折线（黄绿）+ 预测点十字（橙）
+    for (const o of DYN_OBJ) {
+      const h = o.hist, y = (o.lo[1] + o.hi[1]) / 2;
+      for (let i = 1; i < h.length; i++) {
+        v.push(h[i-1][0], y, h[i-1][1], h[i][0], y, h[i][1]);
+      }
+      const th = threatOf(o, S.cam);
+      const px = th.px, pz = th.pz, s2 = 0.22;
+      v.push(px - s2, y, pz, px + s2, y, pz);
+      v.push(px, y, pz - s2, px, y, pz + s2);
+      v.push(px, y - s2, pz, px, y + s2, pz);
+    }
+    if (!objBuf) objBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, objBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.DYNAMIC_DRAW);
+    objN = v.length / 3;
+  }
+
+  const M4 = {
+    persp(fovy, asp, n, f) {
+      const t = 1 / Math.tan(fovy / 2), o = new Float32Array(16);
+      o[0] = t / asp; o[5] = t; o[10] = (f + n) / (n - f); o[11] = -1;
+      o[14] = 2 * f * n / (n - f); return o;
+    },
+    look(e, c, u) {
+      let zx = e[0]-c[0], zy = e[1]-c[1], zz = e[2]-c[2];
+      let l = Math.hypot(zx,zy,zz)||1; zx/=l; zy/=l; zz/=l;
+      let xx = u[1]*zz-u[2]*zy, xy = u[2]*zx-u[0]*zz, xz = u[0]*zy-u[1]*zx;
+      l = Math.hypot(xx,xy,xz)||1; xx/=l; xy/=l; xz/=l;
+      const yx = zy*xz-zz*xy, yy = zz*xx-zx*xz, yz = zx*xy-zy*xx;
+      const o = new Float32Array(16);
+      o[0]=xx; o[1]=yx; o[2]=zx; o[3]=0;
+      o[4]=xy; o[5]=yy; o[6]=zy; o[7]=0;
+      o[8]=xz; o[9]=yz; o[10]=zz; o[11]=0;
+      o[12]=-(xx*e[0]+xy*e[1]+xz*e[2]);
+      o[13]=-(yx*e[0]+yy*e[1]+yz*e[2]);
+      o[14]=-(zx*e[0]+zy*e[1]+zz*e[2]); o[15]=1; return o;
+    },
+    mul(a, b) {
+      const o = new Float32Array(16);
+      for (let i=0;i<4;i++) for (let j=0;j<4;j++) {
+        let s=0; for (let k=0;k<4;k++) s += a[k*4+j]*b[i*4+k];
+        o[i*4+j]=s;
+      } return o;
+    },
+  };
+
+  // ── 贴图：默认每材质一张程序化 32×32，用户可从电脑导入覆盖（按文件名匹配材质名）
+  const TEX = {};
+  function texFromSource(src, size) {
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = size;
+    const ctx = cv.getContext("2d");
+    ctx.drawImage(src, 0, 0, size, size);
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    return t;
+  }
+  function proceduralTex(color, seed) {
+    const SZ = 32;
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = SZ;
+    const ctx = cv.getContext("2d");
+    const img = ctx.createImageData(SZ, SZ);
+    let st = seed >>> 0;
+    const rnd = () => ((st = (st * 1103515245 + 12345) >>> 0) / 4294967296);
+    for (let y = 0; y < SZ; y++) {
+      for (let x = 0; x < SZ; x++) {
+        const i = (y * SZ + x) * 4;
+        // 两层：粗块 + 细噪，模仿 MC 方块的颗粒感
+        const course = (rnd() - 0.5) * 0.16;
+        const fine = (rnd() - 0.5) * 0.10;
+        const edge = (x === 0 || y === 0) ? -0.05 : 0;
+        const k = 1 + course + fine + edge;
+        img.data[i] = Math.max(0, Math.min(255, Math.round(255 * color[0] * k)));
+        img.data[i + 1] = Math.max(0, Math.min(255, Math.round(255 * color[1] * k)));
+        img.data[i + 2] = Math.max(0, Math.min(255, Math.round(255 * color[2] * k)));
+        img.data[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    return texFromSource(cv, SZ);
+  }
+  function initTextures() {
+    let seed = 7;
+    for (const k of Object.keys(MAT)) TEX[k] = proceduralTex(MAT[k], seed++ * 977);
+    // 1×1 白：给重建网格当"无贴图"占位
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = 1;
+    const c2 = cv.getContext("2d");
+    c2.fillStyle = "#fff"; c2.fillRect(0, 0, 1, 1);
+    TEX.__white = texFromSource(cv, 1);
+  }
+
+  // 世界 buffer
+  let worldBuf = null;
+  function uploadWorld(w) {
+    if (worldBuf) { gl.deleteBuffer(worldBuf.vb); worldBuf = null; }
+    const vb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+    gl.bufferData(gl.ARRAY_BUFFER, w.vtx, gl.STATIC_DRAW);
+    // 每个盒子顶点连续排：36 顶点 / 324 float（11 float/顶点）
+    worldBuf = { vb, n: w.boxes.length, vpb: 36 };
+  }
+  // 重建 mesh buffer
+  let meshBuf = null, meshStat = { nv: 0, ntri: 0 };
+  function uploadMesh(m) {
+    if (meshBuf) { gl.deleteBuffer(meshBuf.vb); gl.deleteBuffer(meshBuf.ib); }
+    if (!m.nv) { meshBuf = null; meshStat = { nv: 0, ntri: 0 }; return; }
+    const inter = new Float32Array(m.nv * 9);
+    for (let i = 0; i < m.nv; i++) {
+      // 沿法向外推 1.5 cm：重建表面和世界表面本来就差 2~3 cm，不推会 z-fighting，
+      // 半透明叠加时表现为一条条"橙色/青色交替"的条纹。
+      const PUSH = 0.015;
+      inter[i*9] = m.pos[i*3] + m.nrm[i*3] * PUSH;
+      inter[i*9+1] = m.pos[i*3+1] + m.nrm[i*3+1] * PUSH;
+      inter[i*9+2] = m.pos[i*3+2] + m.nrm[i*3+2] * PUSH;
+      inter[i*9+3] = m.nrm[i*3]; inter[i*9+4] = m.nrm[i*3+1]; inter[i*9+5] = m.nrm[i*3+2];
+      inter[i*9+6] = 0.30; inter[i*9+7] = 0.88; inter[i*9+8] = 0.82;
+    }
+    const vb = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+    gl.bufferData(gl.ARRAY_BUFFER, inter, gl.STATIC_DRAW);
+    const ib = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.idx, gl.STATIC_DRAW);
+    let type = gl.UNSIGNED_SHORT;
+    if (m.nv >= 65536) { if (!extUint) throw new Error("需要 OES_element_index_uint"); type = gl.UNSIGNED_INT; }
+    meshBuf = { vb, ib, n: m.idx.length, type };
+    meshStat = { nv: m.nv, ntri: m.ntri };
+  }
+
+  // ─────────────────────────────────────────────────────────── 状态
+  // ⚠️ 鼠标方向约定（改之前先看这条，上一版就是这里写反了）：
+  //   yaw 增大 = 视线转向 right，而 right = (-cos yaw, 0, -sin yaw) 在 yaw=0 时是 -x
+  //   ⇒ **鼠标右移必须让 yaw 增大**（`+= movementX`）
+  //   pitch 正 = 向下看（fwd.y = -sin pitch），而 Pointer Lock 的 movementY 向下为正
+  //   ⇒ **也是 `+= movementY`**（反转 Y 时取负）
+  const S = {
+    world: null, tsdf: new Tsdf(), mesh: null,
+    cam: { pos: [0, EYE, 0], yaw: 0, pitch: 0 },
+    trail: [],
+    scanned: 0, lastScan: 0, lastBuild: 0,
+    showWorld: true, showMesh: true, showCam: false,
+    fps: 0, lock: false, autoI: 0, autoPath: null,
+    sens: 0.0022, invY: false, texMeters: 1.0, texScale: 1.0,
+  };
+
+  const mapNames = Object.keys(WORLDS);
+  const selMap = $("selMap");
+  for (const k of mapNames) {
+    const o = document.createElement("option");
+    o.value = k; o.textContent = WORLDS[k].name;
+    selMap.appendChild(o);
+  }
+
+  function loadMap(key) {
+    S.world = buildWorld(WORLDS[key]);
+    uploadWorld(S.world);
+    delete S.tsdf; S.tsdf = new Tsdf();
+    uploadMesh({ nv: 0 });
+    S.trail.length = 0;
+    S.scanned = 0;
+    const sp = S.world.spawn;
+    S.cam.pos = [sp[0], EYE, sp[2]];
+    S.cam.yaw = WORLDS[key].spawnYaw ?? 0;
+    S.cam.pitch = 0;
+    $("mName").textContent = S.world.name;
+    S.trail.push([...S.cam.pos]);
+    S.autoI = 0;
+    S.autoPath = WORLDS[key].auto || null;
+  }
+
+  // ─────────────────────────────────────────────────────────── 碰撞
+  function blocked(x, z, r) {
+    const w = S.world;
+    const lo = w.lo, hi = w.hi;
+    const y0 = EYE - 0.9, y1 = EYE + 0.15;
+    for (let i = 0; i < w.n; i++) {
+      const i3 = i * 3;
+      if (x + r <= lo[i3] || x - r >= hi[i3]) continue;
+      if (z + r <= lo[i3 + 2] || z - r >= hi[i3 + 2]) continue;
+      if (y1 <= lo[i3 + 1] || y0 >= hi[i3 + 1]) continue;
+      return true;
+    }
+    return false;
+  }
+
+  // ─────────────────────────────────────────────────────────── 编辑世界
+  function removeBox(i) {
+    if (i < 0 || i >= S.world.boxes.length) return;
+    S.world.boxes.splice(i, 1);
+    rebuildWorld(S.world);
+    uploadWorld(S.world);
+  }
+  function addBox(hit) {
+    if (!hit) return;
+    const [nx, ny, nz] = hit.normal, p = hit.point;
+    // 1×1×1，中心对齐到 0.5 m 网格，贴在命中面的外侧
+    const snap = (v) => Math.round(v * 2) / 2;
+    const cx = snap(p[0] + nx * 0.5), cy = snap(p[1] + ny * 0.5), cz = snap(p[2] + nz * 0.5);
+    S.world.boxes.push([cx - 0.5, cy - 0.5, cz - 0.5, cx + 0.5, cy + 0.5, cz + 0.5, "stone_bricks"]);
+    rebuildWorld(S.world);
+    uploadWorld(S.world);
+  }
+
+  // ─────────────────────────────────────────────────────────── 输入
+  const keys = new Set();
+  if (NO_LOCK) $("lock").style.display = "none";
+  // 点**画面**才锁定；提示条 pointer-events:none，面板照常可点
+  canvas.addEventListener("click", () => { if (!S.lock) canvas.requestPointerLock(); });
+  $("lock").addEventListener("click", () => canvas.requestPointerLock());
+  document.addEventListener("pointerlockchange", () => {
+    S.lock = document.pointerLockElement === canvas;
+    $("lock").style.display = S.lock ? "none" : "grid";
+  });
+  document.addEventListener("mousemove", (e) => {
+    if (!S.lock) return;
+    // 🔴 符号别搞反：yaw 增大 = 视线向 right 转，right=(-cos y,0,-sin y) 在 yaw=0 时是 -x，
+    // 所以**鼠标右移要让 yaw 增大**（之前写成 -= 就整个左右颠倒）。
+    // pitch 正 = 向下看（fwd.y=-sin p），而 movementY 向下为正 ⇒ 也是 +=。
+    const k = S.sens;
+    S.cam.yaw += e.movementX * k;
+    S.cam.pitch = Math.max(-89, Math.min(89, S.cam.pitch + e.movementY * k * (S.invY ? -1 : 1)));
+  });
+  canvas.addEventListener("mousedown", (e) => {
+    if (!S.lock) return;
+    e.preventDefault();
+    const hit = raycast(S.world, S.cam, 6);
+    // 左键拆、右键放（和 MC 一致）；拆/放之后 TSDF 靠侵蚀自己把幽灵清掉
+    if (e.button === 0) removeBox(hit ? hit.box : -1);
+    else if (e.button === 2) addBox(hit);
+  });
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+  window.addEventListener("keydown", (e) => {
+    keys.add(e.code);
+    if (e.code === "Space") { e.preventDefault(); doScan(true); }
+  });
+  window.addEventListener("keyup", (e) => keys.delete(e.code));
+
+  // 鼠标设置持久化：调一次就记住，别每次重开都要重调
+  function readPrefs() {
+    try {
+      const inv = localStorage.getItem("dsh.invY") === "1";
+      const sv = Number(localStorage.getItem("dsh.sens"));
+      if (sv >= 4 && sv <= 60) { $("sens").value = sv; S.sens = sv / 10000; }
+      S.invY = inv; $("cbInvY").checked = inv;
+      $("sensLabel").textContent = (Number($("sens").value) / 10).toFixed(1);
+      const tm = Number(localStorage.getItem("dsh.texMeters"));
+      if (tm >= 4 && tm <= 40) {
+        $("texMeters").value = tm; S.texMeters = tm / 10; S.texScale = 1 / S.texMeters;
+        $("texLabel").textContent = S.texMeters.toFixed(1) + " m";
+      } else {
+        $("texLabel").textContent = "1.0 m";
+      }
+    } catch (e) { /* 无痕模式下 localStorage 可能抛 */ }
+  }
+  $("cbInvY").onchange = (e) => {
+    S.invY = e.target.checked;
+    try { localStorage.setItem("dsh.invY", S.invY ? "1" : "0"); } catch (err) { /* ignore */ }
+  };
+  $("sens").oninput = (e) => {
+    S.sens = Number(e.target.value) / 10000;
+    $("sensLabel").textContent = (Number(e.target.value) / 10).toFixed(1);
+    try { localStorage.setItem("dsh.sens", e.target.value); } catch (err) { /* ignore */ }
+  };
+  readPrefs();
+  $("cbWorld").onchange = (e) => { S.showWorld = e.target.checked; };
+  $("cbMesh").onchange = (e) => { S.showMesh = e.target.checked; };
+  $("cbCam").onchange = (e) => { S.showCam = e.target.checked; };
+  $("btnClear").onclick = () => {
+    delete S.tsdf; S.tsdf = new Tsdf();
+    uploadMesh({ nv: 0 });
+    S.scanned = 0; S.trail.length = 0;
+  };
+  $("btnSnap").onclick = () => doScan(true);
+  selMap.onchange = () => loadMap(selMap.value);
+
+  function flash(msg) {
+    const h = $("hint");
+    h.innerHTML = msg;
+    clearTimeout(flash._t);
+    flash._t = setTimeout(() => {
+      h.innerHTML = '<b>WASD</b> 走 · <b>Shift</b> 跑 · <b>鼠标</b> 转头 · ' +
+        '<b>左键</b> 拆 · <b>右键</b> 放 · <b>空格</b> 扫一帧 · <b>Esc</b> 释放鼠标';
+    }, 2600);
+  }
+
+  $("btnExport").onclick = () => {
+    const data = JSON.stringify(S.world.boxes.map((b) => ({ c: b.slice(0, 6), t: b[6] })), null, 1);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
+    a.download = `map-${S.world.name}-${Date.now()}.json`;
+    a.click();
+    flash(`已导出 ${S.world.boxes.length} 个方块`);
+  };
+  $("btnImport").onclick = () => {
+    document.exitPointerLock();
+    const txt = prompt("粘贴方块数组（world.json 格式）：\n" +
+      '[{"c":[x0,y0,z0,x1,y1,z1],"t":"stone_bricks"}, ...]');
+    if (!txt) return;
+    try {
+      const arr = JSON.parse(txt);
+      if (!Array.isArray(arr) || !arr.length) throw new Error("不是数组");
+      const boxes = arr.map((o) => {
+        const c = o.c || o;
+        if (!Array.isArray(c) || c.length < 6) throw new Error("每个方块要有 6 个坐标");
+        return [c[0], c[1], c[2], c[3], c[4], c[5], o.t || "stone_bricks"];
+      });
+      S.world.boxes = boxes;
+      rebuildWorld(S.world);
+      uploadWorld(S.world);
+      delete S.tsdf; S.tsdf = new Tsdf();
+      uploadMesh({ nv: 0 });
+      S.scanned = 0;
+      flash(`已导入 ${boxes.length} 个方块，地图已清空重扫`);
+    } catch (err) {
+      flash(`导入失败：${err.message}`);
+    }
+  };
+
+  // ─────────────────────────────────────────────────────────── 扫描
+  const DEPTH_rays = { hits: 0 };
+  function doScan(force) {
+    DEPTH_rays.hits = renderDepth(S.world, S.cam);
+    if (DEPTH_rays.hits < 200) return;
+    if (NPC.n && NPC.ignore) {
+      buildDynMask(S.world, S.cam);
+      const nowT = performance.now();
+      detectDynamicObjects(S.cam, Math.min(0.4, (nowT - (S.lastObjT || nowT - 130)) / 1000));
+      S.lastObjT = nowT;
+    }
+    S.tsdf.integrate(S.cam);
+    S.scanned++;
+  }
+
+  // ─────────────────────────────────────────────────────────── 渲染
+  /** 世界顶点：pos3 + nrm3 + col3 + uv2 = 11 float / 44 字节 */
+  function attribWorld() {
+    const ST = 44;
+    gl.enableVertexAttribArray(aS.pos);
+    gl.vertexAttribPointer(aS.pos, 3, gl.FLOAT, false, ST, 0);
+    gl.enableVertexAttribArray(aS.nrm);
+    gl.vertexAttribPointer(aS.nrm, 3, gl.FLOAT, false, ST, 12);
+    gl.enableVertexAttribArray(aS.col);
+    gl.vertexAttribPointer(aS.col, 3, gl.FLOAT, false, ST, 24);
+    gl.enableVertexAttribArray(aS.uv);
+    gl.vertexAttribPointer(aS.uv, 2, gl.FLOAT, false, ST, 36);
+  }
+  /** 重建网格顶点：pos3 + nrm3 + col3 = 9 float / 36 字节，无 UV */
+  function attribMesh() {
+    const ST = 36;
+    gl.enableVertexAttribArray(aS.pos);
+    gl.vertexAttribPointer(aS.pos, 3, gl.FLOAT, false, ST, 0);
+    gl.enableVertexAttribArray(aS.nrm);
+    gl.vertexAttribPointer(aS.nrm, 3, gl.FLOAT, false, ST, 12);
+    gl.enableVertexAttribArray(aS.col);
+    gl.vertexAttribPointer(aS.col, 3, gl.FLOAT, false, ST, 24);
+    gl.disableVertexAttribArray(aS.uv);
+    gl.vertexAttrib2f(aS.uv, 0, 0);
+  }
+
+  function render() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr); canvas.height = Math.floor(h * dpr);
+    }
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    // 天空渐变
+    gl.clearColor(0.086, 0.107, 0.137, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+
+    const { fwd, right, up } = basis(S.cam.yaw, S.cam.pitch);
+    const eye = S.cam.pos;
+    const c = [eye[0] + fwd[0], eye[1] + fwd[1], eye[2] + fwd[2]];
+    const proj = M4.persp(70 * Math.PI / 180, w / h, 0.05, 200);
+    const view = M4.look(eye, c, up);
+    const mvp = M4.mul(proj, view);
+
+    gl.useProgram(solidProg);
+    gl.uniform3fv(uS.eye, eye);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(uS.tex, 0);
+
+    if (S.showWorld && worldBuf) {
+      gl.disable(gl.BLEND);
+      gl.uniformMatrix4fv(uS.mvp, false, mvp);
+      gl.uniform1f(uS.alpha, 1.0);
+      gl.uniform1f(uS.texScale, S.texScale);
+      gl.bindBuffer(gl.ARRAY_BUFFER, worldBuf.vb);
+      attribWorld();
+      // 每个盒子一次 drawArrays：各绑各的材质贴图（28 次 draw 完全不是瓶颈）
+      for (let i = 0; i < worldBuf.n; i++) {
+        const m = S.world.boxes[i][6];
+        gl.bindTexture(gl.TEXTURE_2D, TEX[m] || TEX.__white);
+        gl.drawArrays(gl.TRIANGLES, i * 36, 36);
+      }
+    }
+    if (S.showWorld && NPC.n && NPC.buf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, NPC.buf);
+      attribWorld();
+      for (let i = 0; i < NPC.n; i++) {
+        gl.bindTexture(gl.TEXTURE_2D, TEX[NPC.mats[i]] || TEX.__white);
+        gl.drawArrays(gl.TRIANGLES, i * 36, 36);
+      }
+    }
+    if (S.showMesh && meshBuf) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(true);          // 写深度：每个像素只叠一层，不然青绿会糊成一片
+      gl.uniformMatrix4fv(uS.mvp, false, mvp);
+      gl.uniform1f(uS.alpha, 0.22);
+      gl.uniform1f(uS.texScale, 1.0);
+      gl.bindTexture(gl.TEXTURE_2D, TEX.__white);   // 重建结果不着贴图，靠顶点色
+      gl.bindBuffer(gl.ARRAY_BUFFER, meshBuf.vb);
+      attribMesh();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, meshBuf.ib);
+      gl.drawElements(gl.TRIANGLES, meshBuf.n, meshBuf.type, 0);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
+
+    // 动态物体的 3D 包围盒：把"AI 知道的"画成人能看见的东西
+    buildObjLines();
+    if (objN) {
+      gl.useProgram(lineProg);
+      gl.uniformMatrix4fv(uL.mvp, false, mvp);
+      gl.uniform3fv(uL.color, [1.0, 0.45, 0.35]);
+      gl.disable(gl.DEPTH_TEST);        // 穿墙也看得见，方便确认它在追谁
+      gl.bindBuffer(gl.ARRAY_BUFFER, objBuf);
+      gl.enableVertexAttribArray(aL.pos);
+      gl.vertexAttribPointer(aL.pos, 3, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.LINES, 0, objN);
+      gl.enable(gl.DEPTH_TEST);
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────── 主循环
+  let last = performance.now(), acc = 0, frames = 0;
+  function loop(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+
+    // 自动巡航（演示模式）：按预设路点走，比"撞墙随机拐"可控得多
+    if (AUTO && S.autoPath && S.autoPath.length) {
+      const p = S.autoPath[S.autoI % S.autoPath.length];
+      let dx = p[0] - S.cam.pos[0], dz = p[1] - S.cam.pos[2];
+      let d = Math.hypot(dx, dz);
+      if (d < 0.35) { S.autoI++; }
+      else {
+        const sp = Math.min(3.0, d) * dt * 1.6;
+        S.cam.pos[0] += dx / d * sp;
+        S.cam.pos[2] += dz / d * sp;
+        // 朝向路点（保持一小段平滑）
+        const want = Math.atan2(-dx / d, dz / d) * 180 / Math.PI;
+        let diff = ((want - S.cam.yaw + 540) % 360) - 180;
+        S.cam.yaw += diff * Math.min(1, dt * 4);
+        S.cam.pitch = -3;
+      }
+      const t = S.trail[S.trail.length - 1];
+      if (!t || Math.hypot(t[0] - S.cam.pos[0], t[2] - S.cam.pos[2]) > 0.5) {
+        S.trail.push([...S.cam.pos]);
+      }
+    }
+
+    // 移动
+    let mf = 0, ms = 0;
+    if (keys.has("KeyW") || keys.has("ArrowUp")) mf += 1;
+    if (keys.has("KeyS") || keys.has("ArrowDown")) mf -= 1;
+    if (keys.has("KeyD") || keys.has("ArrowRight")) ms += 1;
+    if (keys.has("KeyA") || keys.has("ArrowLeft")) ms -= 1;
+    const moving = mf || ms;
+    if (moving) {
+      const sp = (keys.has("ShiftLeft") || keys.has("ShiftRight") ? RUN : SPEED) * dt;
+      const { fwd, right } = basis(S.cam.yaw, 0);
+      const fx = fwd[0], fz = fwd[2], rx = right[0], rz = right[2];
+      let vx = fx * mf + rx * ms, vz = fz * mf + rz * ms;
+      const l = Math.hypot(vx, vz) || 1;
+      vx = vx / l * sp; vz = vz / l * sp;
+      const R = 0.32;
+      if (!blocked(S.cam.pos[0] + vx, S.cam.pos[2], R)) S.cam.pos[0] += vx;
+      if (!blocked(S.cam.pos[0], S.cam.pos[2] + vz, R)) S.cam.pos[2] += vz;
+      // 轨迹
+      const t = S.trail[S.trail.length - 1];
+      if (!t || Math.hypot(t[0] - S.cam.pos[0], t[2] - S.cam.pos[2]) > 0.5) {
+        S.trail.push([...S.cam.pos]);
+      }
+    }
+
+    // 扫描：移动时每 ~100ms 扫一帧
+    updateNPC(dt, S.world);
+
+    // 原地转头也要建图，所以不按"是否移动"来判，只看时间间隔
+    if (now - S.lastScan > 130) {
+      S.lastScan = now;
+      doScan(false);
+      // 重建：每 ~450ms 提一次网格（提网格比较贵，别每帧做）
+      if (now - S.lastBuild > 450) {
+        S.lastBuild = now;
+        const m = extractMesh(S.tsdf);
+        uploadMesh(m);
+      }
+    }
+
+    render();
+
+    // 自检：启动 1.5 s 后拆掉一个方块，验证 rebuild + 侵蚀这条链路不炸
+    if (DEMO && !S.demoDone && now > 1500) {
+      S.demoDone = true;
+      const i = Math.floor(S.world.boxes.length / 2);
+      S.world.boxes.splice(i, 1);
+      rebuildWorld(S.world);
+      uploadWorld(S.world);
+      S.lastBuild = 0;
+    }
+
+    // HUD
+    acc += dt; frames++;
+    if (acc > 0.35) {
+      S.fps = frames / acc; acc = 0; frames = 0;
+      $("kFps").textContent = S.fps.toFixed(0);
+      $("kScan").textContent = S.scanned;
+      $("kVert").textContent = meshStat.nv.toLocaleString();
+      $("kTri").textContent = meshStat.ntri.toLocaleString();
+      $("kBlk").textContent = S.tsdf.blocks.size;
+      $("kPos").textContent = `${S.cam.pos[0].toFixed(1)}, ${S.cam.pos[2].toFixed(1)}`;
+      $("kObj").textContent = DYN_OBJ.length;
+      $("aiCtx").textContent = describeObjects(S.cam);
+    }
+    requestAnimationFrame(loop);
+  }
+
+  // ─────────────────────────────────────────────────────────── 启动
+  try {
+    initTextures();
+    loadMap(mapNames[0]);
+    $("kVox").textContent = `${Math.round(VOXEL * 100)} cm`;
+    $("kRes").textContent = `${DW}×${DH}`;
+    requestAnimationFrame(loop);
+    // 开场先扫一帧，避免一片空白
+    doScan(true);
+    uploadMesh(extractMesh(S.tsdf));
+  } catch (e) {
+    const el = $("err"); el.style.display = "grid";
+    el.textContent = "启动失败：" + (e && e.message ? e.message : e);
+  }
+})();
+</script>
+</body>
+</html>

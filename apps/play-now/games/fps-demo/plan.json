@@ -1,0 +1,6 @@
+[
+  { "act": "forward", "args": { "sec": 0.55 } },
+  { "act": "interact" },
+  { "act": "turn-right", "args": { "sec": 1.309 } },
+  { "act": "forward", "args": { "sec": 11.5 } }
+]

@@ -1,0 +1,10 @@
+{
+  "name": "@dsh/mc-now",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "MC 评测台：真值（mineflayer/RCON）、驱动、动作、观测、考场、报告。它只是练习场，不是产品。",
+  "exports": {
+    ".": "./main.mjs"
+  }
+}

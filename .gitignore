@@ -1,0 +1,38 @@
+node_modules/
+out/
+*.log
+.tmp/
+models/
+QUIZ/
+# 视差测深原型的中间产物：裸数据可由 tools/proto/export_case.py 随时重生成，
+# 调试图也都是可复跑的，别进 git（case/ 一个就 1.4 MB）
+tools/proto/case/
+tools/proto/*.png
+__pycache__/
+# space3d 的数据集/产物（814 MB + 255 MB，随时可由 tools 重生成）
+space3d/data/
+space3d/out/
+# 同一批派生数据：切分好的数据集 921 MB、训练产物 99 MB。
+# 2026-12-04 才补上 —— 之前一直以"未跟踪"状态污染 git status（每次 git status 都跳出来）
+space3d/datasets/
+space3d/runs/
+# 工作台自己的数据（记忆/会话）；不属于代码
+.workbuddy/
+# 临时快照与备份目录
+_bak_*/
+
+# 探针跑出来的每一轮（图 + 三份日志 + report.json），随时可 --replay
+# 整个 runs/ 都是产物（73 MB：play-*/ 考场记录、detect/ 抓帧、arena 截图）
+runs/
+
+# Godot 游戏的运行时产物（截图/命令/导入缓存）
+apps/play-now/games/godot-fps/frame.png
+apps/play-now/games/godot-fps/cmd.json
+apps/play-now/games/godot-fps/ready.txt
+apps/play-now/games/godot-fps/godot.log
+apps/play-now/games/godot-fps/.godot/
+# 真实扫描数据集（Replica 等）：来源是 D:/Datasets/replica-subset 的转换产物，
+# 1.2 GB，随时可由 tools/replica_to_dsh.py 重生成，不进 git。
+space3d/data-real/
+# 真值点云缓存（几百万点，二进制，重生成只要几百 ms）
+*.f32

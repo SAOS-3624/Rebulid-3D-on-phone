@@ -1,0 +1,13 @@
+{
+  "name": "@dsh/robot",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "底盘：动作原语、可达性、执行器、差速底盘。对应真实小车 —— 不许反向依赖 MC。",
+  "exports": {
+    ".": "./exec.mjs",
+    "./actions": "./actions.mjs",
+    "./reach": "./reach.mjs",
+    "./real": "./real/actions.mjs"
+  }
+}

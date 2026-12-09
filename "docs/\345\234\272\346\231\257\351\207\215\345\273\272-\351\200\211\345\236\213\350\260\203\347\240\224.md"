@@ -1,0 +1,227 @@
+# 连续帧 3D 场景重建 —— 选型调研（推理要跑在手机上）
+
+> 2026-11-29 第二版。**第一版按"4060 上跑"写，作废。**
+> 新约束：**训练用电脑（4060 Laptop 8G），推理尽量跑在手机上。**
+> 目标设备：华为 nova 11（骁龙 778G 4G / Adreno 642L / Hexagon 770 / 无 GMS）
+> 宿主 App：`phone/dsh-eye`（鱼眼），**纯 Java 62 个文件、手写 aapt2+d8+javac、零 Gradle、零 JNI、零三方库**
+> 业务场景：`dsh-play-now`（AI 玩家）的几何感知；纯视觉不变（`.ai/mods` 只有 fabric-api + sodium + mcctp）
+
+---
+
+## 0. 一条约束就砍掉了 90% 的候选
+
+同时要"零样本泛化"和"手机上实时"，在 2026 年这个交集非常小。先看这个数字：
+
+> **Depth Anything V2-Small 用 ncnn 优化后在手机上实测约 2.4 秒/帧。**（24.8M 参数 / 518² 输入 / 57.8 GMACs）
+> —— 一篇 2026 年的本科论文实测，且作者已经做了将近一半的模型瘦身。
+
+也就是说，**"把 DA2 塞进 ncnn"这条路是死的**。不是慢一点，是慢 20 倍。任何 Transformer 骨干（DA2 / DA3 / VGGT / MASt3R）在 778G 上都没有讨论价值。
+
+能上手机的只有一类：**蒸馏出来的纯卷积小网络（3 GMACs 量级）**。
+
+---
+
+## 1. 结论：ZipDepth（ECCV 2026）
+
+**`fabiotosi92/ZipDepth`** — https://github.com/fabiotosi92/ZipDepth · arXiv 2607.08771
+
+这是唯一一个四个条件全中的：
+
+| 条件 | ZipDepth |
+|---|---|
+| 零样本（不是单数据集自监督） | ✅ 从 3 亿+ 参数的基础模型跨域蒸馏，不是重新训小模型 |
+| 够小 | ✅ **6.1M 参数 / 3.0 GMACs / 384×384**（比 DA2-S 少 55× 参数、200× 算力） |
+| 许可证能进你的 Apache-2.0 仓库 | ✅ **MIT**（比 Apache 还宽松，只要留版权声明） |
+| **作者已经把手机路径做好了** | ✅ 发两个 checkpoint：`zipdepth_base.pth`（GPU，用 Unfold 凸上采样，精度最好）和 **`zipdepth_base_npu.pth`（去掉 unfold，专为 NPU/ONNX 导出）** |
+
+实测（作者口径）：**34.4 FPS @ Jetson Orin NX 15W，384×384，397 mJ/帧**。这正好是"15W 级移动 SoC"的那个档，跟 778G 同一个量级。项目主页有 iPhone 实机演示。
+
+**为什么"两个 checkpoint"这件事价值极高**：`torch.nn.Unfold` 是 NPU 上最不友好的算子之一，几乎所有"端侧部署失败"都栽在这种地方。作者专门发了一个去掉 unfold 的权重，且编码器/解码器权重完全相同——**意味着你不需要自己改网络结构、不需要自己修算子，直接导出 ONNX 就能进 NPU。** 这省掉的是整整一周的算子对齐工作。
+
+> 备选：`FastDepth`（4.0M / 2.2 GMACs，Orin NX 28.9 FPS）更快，但**没有零样本能力**，换个域就废。`Lite-Mono`（8.3M）精度好一点但算力 4.5×。都不如 ZipDepth。
+
+---
+
+## 2. 候选重排（手机口径）
+
+### ✅ 能跑在手机上
+
+| 方法 | 参数/算力 | 手机延迟（估计） | 许可 | 判断 |
+|---|---|---|---|---|
+| **ZipDepth** | 6.1M / 3.0 GMACs / 384² | **60~150 ms**（778G GPU/NPU，待实测）<br>256² 估 30~70 ms | **MIT** ✅ | **首选**。作者给了 NPU checkpoint |
+| FastDepth | 4.0M / 2.2 GMACs | 40~100 ms | MIT | 只当"降级兜底"，无零样本 |
+| Lite-Mono | 8.3M / 13.5 GMACs | 200~400 ms | 待查 | 算力 4.5× 换 1~2 个点精度，不划算 |
+| **纯几何（不跑模型）** | 0 | **<10 ms** | — | 见 §4，方块世界能白拿 |
+
+### 🖥️ 只能在电脑上（训练 / 离线建图 / 评测）
+
+| 方法 | 用途 | 判断 |
+|---|---|---|
+| **Depth Anything 3-Small/Base**（Apache-2.0） | 电脑上一次性把周围扫成点云，当**伪标签生成器**喂给小模型蒸馏 | 这是它的最佳用途——**当老师，不当工人** |
+| **DA2-Small / DA2-Large**（小 Apache / 大非商用） | 同上，教师模型 | 同上 |
+| **Video Depth Anything-Small** | 电脑上做时序对照基线 | 手机别想（7.3 GB） |
+| SLAM3R（20+FPS@4090D） | 离线扫图，出一份"标准答案"给手机路线打分 | 学术许可，只离线用 |
+| MASt3R-SLAM / VGGT-SLAM / DA3-Streaming | — | ❌ 非商用 / 未放码 / 显存 18.7G 起 |
+
+### ❌ 直接出局
+
+- 任何 Transformer 骨干的：DA2 / DA3 / VGGT / MASt3R / DUSt3R（手机 2.4s/帧起，无讨论价值）
+- 3DGS-SLAM / NeRF-SLAM：分钟级优化，产出给人看
+- nvblox：要 CUDA + ROS + Linux
+
+---
+
+## 3. 手机上怎么落地（不破坏你现有构建）
+
+你现在的鱼眼 App 是**零 Gradle、零 JNI、零三方库**——这个洁癖值得保住。三条路，代价递减：
+
+### 路线 A（推荐）：ONNX Runtime Android，只加「一个 .so + 一个 .jar」
+
+ORT 的 AAR 里，Java API 的 JNI 桥已经编在 `libonnxruntime.so` 里了。所以：
+
+```
+解出 AAR → classes.jar（走 d8）+ jniLibs/arm64-v8a/libonnxruntime.so（走 aapt2 打进 apk）
+```
+
+- **不需要 NDK、不需要 CMake、不需要写一行 C++**。build.sh 里多两行：`d8 ... classes.jar`、把 `.so` 放进 assets 或 `lib/arm64-v8a/`。
+- 执行 provider：先试 **NNAPI**（778G 的 Hexagon 770 能吃到），失败回落 **XNNPACK**（CPU，稳）。
+- 这也和你之前 vendor `jpeg-js` 的做法一致——**把二进制当 vendored 资产**，不进 npm 依赖、不进 Gradle。
+
+### 路线 B：MNN AAR
+同样有 Java API + 预编 .so，Vulkan/OpenCL 后端对 Adreno 更友好，但没有 NNAPI 那条路，且 AAR 更大。
+
+### 路线 C：ncnn
+最快最省内存，但**要自己写 JNI + 上 NDK/CMake**。等于把你现在这套构建方式翻掉。**除非 A/B 都失败，不要走这条。**
+
+### 导出流水线（电脑上做）
+
+```
+ZipDepth (PyTorch) → onnx（用 zipdepth_base_npu.pth）→ 可选 INT8 量化 → 塞进手机的 assets/
+```
+- 量化校准集就用 **MinecraftOcc**（见 §5），这样 INT8 的量化误差落在 Minecraft 域上，而不是 ImageNet 上。
+- 输入固定 256×192（4:3，够用且比 384² 快约 2.6×），不要动态 shape——你自己的笔记里已经踩过"动态 shape 在端上慢"这个坑。
+
+---
+
+## 4. 手机上真正的省钱点：把"时序一致性"从网络挪到栅格
+
+手机上跑不了 Video Depth Anything（7.3 GB 显存，还是 32 帧窗）。但这不代表你会闪。
+
+**闪的根源是"逐帧独立估计"，解法不必是"时序网络"，可以是"融合"。**
+
+占据栅格才 36 KB，随便攒：
+
+```
+每帧：深度 → 反投影 → 该体素的 log-odds += w(置信度)
+      w 用深度图的局部方差倒数（平面小、边缘大）
+      跨帧累加，从不重置
+```
+
+- 闪烁被时间平均自动消掉，**成本近乎 0**。
+- 顺带解决"某帧网络抽风"——单帧错不改变多数票。
+- 还能免费得到"这里我一直没看清"这个信号，正好对应"不确定就说看不清"那条铁律。
+
+> 一句话：**手机端不要时序模型，要时序记忆。** 记忆放在 36 KB 的栅格里，不要放在 7 GB 的注意力窗里。
+
+---
+
+## 5. 训练在你电脑上：怎么把 ZipDepth 变成"Minecraft 专用"
+
+ZipDepth 是通用自然图像模型，Minecraft 是极端 OOD（16×16 重复贴图、纯色面、洞穴全黑）。**零样本直接上会糊**，尤其是远距离和深色方块。
+
+好消息是训练数据是现成的：
+
+> **MinecraftOcc**（World2Minecraft 附带，arXiv 2604.27578）：**156 个室内场景 / 100,165 张图**，有占用标注。
+> 论文本身就是"用单目占用预测把真实场景搬进 Minecraft"，管线和你想要的一模一样。
+
+三条微调路线，按性价比：
+
+| 路线 | 数据 | 电脑上耗时 | 收益 |
+|---|---|---|---|
+| **① 纯蒸馏，不标数据** | 用 DA3-Small / DA2-L（电脑上）对你**自己服务器截的图**跑深度，当伪标签 | 几千张，4060 几小时 | 最快见效，且完全对齐你的画风（Sodium + 你的光影/资源包） |
+| ② MinecraftOcc 直接微调 | 10 万张现成 | 4060 上 1~2 天 | 泛化更好，但那是**别的画风**，跟你实际截图有域差 |
+| ③ ①+② 混 | 混合采样 | 2~3 天 | 最优，但先做 ① 看够不够 |
+
+**强烈建议先做 ①**：数据来源就是你自己的服务器（`D:/Minecraft/server`），采图成本为零——AI 玩家本来就在跑，把 `--frames client` 的帧存下来就是数据集。而且领域完全匹配，这是 MinecraftOcc 给不了你的。
+
+训练在电脑、量化在电脑、导出 ONNX、推上手机。**手机端全程不参与训练**，符合你的要求。
+
+⚠️ 4060 Laptop 8G 微调 6.1M 的 CNN 完全够（batch 16 @ 384² 大概 3~4G）。不需要 A100。
+
+---
+
+## 6. 一个必须分清的问题：尺度从哪来
+
+这是 Minecraft 和"手机实拍"最大的分水岭。
+
+### 情形 A：场景是 Minecraft（play-now 主战场）
+
+尺度**白送**，一分钱不花：
+
+- 眼高恒 1.62 格；方块边长恒 1.00；垂直 FOV 70° → `fy = 514.1 px`（1280×720）
+- 加上 pitch（本体感觉通道已知）→ 地面每点距离**解析可算**，不用网络
+- 深度网络只需要负责**立面**（墙、树干）；地面交给闭式解，零误差
+
+**所以手机端的网络只在"看墙"这件事上工作**，工作量和精度要求都低一档。
+
+### 情形 B：场景是手机实拍的现实世界（鱼眼 App 直接对着屋子）
+
+尺度**不白送**，单目原理上无法恢复。三个办法：
+
+1. **IMU 重力定平面 + 手持高度先验**：手机举在胸前 ≈ 1.3~1.5 m。够粗糙但免费，适合"别撞墙"这类需求。
+2. **换 metric 模型**：`DA3Metric-Large` 是 Apache-2.0 可商用，但 0.35B——手机跑不动。**只能电脑跑、手机看**。
+3. **动起来（已知位移）**：和 Minecraft 一样，走两步产生的视差直接三角测量出尺度。手机上可以用 IMU 积分（会漂）或视觉里程计（贵）。
+
+> **判断**：如果手机端只是 play-now 的"另一个眼睛"，走情形 A，问题不存在。
+> 如果是"拿手机扫屋子"，尺度必须靠 1 或 3，且**别指望精确到厘米**。
+> 这一条要你确认，我是按 A 设计的。
+
+---
+
+## 7. 预算
+
+| 阶段 | 电脑 | 手机（778G 估） |
+|---|---|---|
+| P0 纯几何（方块面检测 + 地面闭式解 + snap） | +2~5 ms | **+3~8 ms** |
+| P1 加 ZipDepth @256×192，每 3 动作一次 | +15~30 ms | **+30~70 ms ÷ 3 次摊薄 ≈ +10~25 ms/轮** |
+| P1 加 ZipDepth @384²，同上 | +30~50 ms | +60~150 ms ÷ 3 ≈ +20~50 ms/轮 |
+| P2 栅格融合 + 文字化 | +5 ms | +5 ms |
+| **合计目标** | p50 213 → **< 280 ms** | 单帧感知 **< 80 ms** |
+
+关键：**P1 是摊薄的，不是每轮都算。** 走一格位姿变化很小，栅格里已经有上次的结果，只需要增量补盲区。这跟你在 `moveNote` 里"只报位移"是同一个思路——**只在信息真的变了的时候花钱**。
+
+---
+
+## 8. 风险清单（手机口径重排）
+
+1. **2.4 s/帧的陷阱。** 任何"先拿 DA2-Small 试试"的念头都要掐掉。手机上只有 3 GMACs 量级有资格。
+2. **NNAPI 在华为上不可靠。** 必须实现"NNAPI 失败 → XNNPACK CPU 回落"，且回落路径要能跑（不能只是 try-catch 掉）。
+3. **`Unfold` 算子。** 一定要用 `zipdepth_base_npu.pth`。用错 checkpoint 会在 NNAPI 上直接编译失败或静默降级。
+4. **洁癖冲突。** 路线 A 会引入 2 个二进制资产（.so + .jar）。这跟你"零三方库"的规矩有摩擦——建议在 README 里明确写成"vendored 二进制资产"，和 jpeg-js 同一类，不上传源码、不引 Gradle。
+5. **Minecraft 是 OOD 域。** 不做 §5 的微调，零样本深度在洞穴/深色方块上会大面积失效。
+6. **水深/玻璃/树叶/雪。** 深度网络在这些面上一律瞎。宁可报"看不清"，绝不报"可通行"。
+
+---
+
+## 9. 参考索引
+
+| 名称 | 链接 | 关键数字 |
+|---|---|---|
+| **ZipDepth**（首选） | https://github.com/fabiotosi92/ZipDepth · arXiv 2607.08771 | 6.1M / 3.0 GMACs / 384² / **MIT** / Orin NX 15W 34.4 FPS / 397 mJ / 双 checkpoint（NPU 版去 unfold） |
+| ZipDepth 权重镜像 | https://huggingface.co/pablovela5620/zipdepth | `zipdepth_base_npu.pth` 专供 ONNX/移动导出 |
+| Depth Anything V2 | https://github.com/DepthAnything/Depth-Anything-V2 | Small 24.8M / 57.8 GMACs@518²；**ncnn 手机实测 2.4 s/帧** |
+| Depth Anything 3 | arXiv 2511.10647 · ICLR26 Oral | Small/Base/Metric-L/Mono-L 是 Apache-2.0；Large/Giant/Nested 非商用。**只当老师** |
+| Video Depth Anything | arXiv 2501.12375 | Small 28.4M；9.1ms/32帧@A100；**7.3 GB 显存，手机无解** |
+| SLAM3R | CVPR25 Highlight · PKU-VCL-3DV | 20+ FPS @4090D，窗口 11 |
+| World2Minecraft / **MinecraftOcc** | arXiv 2604.27578 | **156 场景 / 100,165 张图**，带占用标注——微调数据集 |
+| ncnn android depth anything demo | https://github.com/FeiGeChuanShu/ncnn-android-depth_anything | 有现成 Android 工程可参考（但需要自写 JNI） |
+| voxblox 性能（对照） | voxblox.readthedocs.io | 5cm 体素 23ms/scan（CPU）→ 1 格体素便宜约 8000× |
+
+---
+
+## 10. 一句话总结
+
+**手机这条约束把答案收敛到了一个点：ZipDepth（6.1M / MIT / 作者已备 NPU checkpoint）。**
+电脑不是"运行环境"，是**教师 + 标注机 + 量化台**：用 DA3-Small/DA2 在你自己的服务器截图上生成伪标签，蒸馏/微调 ZipDepth，量化成 ONNX，推上手机。
+时序一致性不要靠视频模型，靠 **36 KB 的栅格记忆**。
+尺度在 Minecraft 里是常数（1.62 / 1.00 / 70°），在手机实拍里不是——**这一点要你先确认是哪种场景。**

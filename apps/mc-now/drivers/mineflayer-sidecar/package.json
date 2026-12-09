@@ -1,0 +1,15 @@
+{
+  "name": "dsh-play-now-mineflayer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH Play Now 的 mineflayer sidecar：独立进程跑 mineflayer，主包只通过 stdio JSON 行说话。",
+  "main": "child.mjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "mineflayer": "^4",
+    "mineflayer-pathfinder": "^2"
+  }
+}

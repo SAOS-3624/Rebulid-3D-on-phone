@@ -1,0 +1,8 @@
+[
+  { "act": "turn-left", "args": { "sec": 0.244 } },
+  { "act": "fire" },
+  { "act": "turn-right", "args": { "sec": 0.244 } },
+  { "act": "fire" },
+  { "act": "turn-right", "args": { "sec": 0.289 } },
+  { "act": "fire" }
+]

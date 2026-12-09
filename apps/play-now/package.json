@@ -1,0 +1,10 @@
+{
+  "name": "@dsh/play-now",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "任意游戏接入：只靠画面 + 预设键鼠脚本 + 画面判据。不认识 MC，也不该认识。",
+  "exports": {
+    ".": "./main.mjs"
+  }
+}

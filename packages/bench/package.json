@@ -1,0 +1,10 @@
+{
+  "name": "@dsh/bench",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "判据与归因：纯函数，只吃日志吐 PASS/FAIL + 归因。不许 import 任何自家包 —— 这样两个项目才是被同一把尺子量的。",
+  "exports": {
+    ".": "./verdict.mjs"
+  }
+}

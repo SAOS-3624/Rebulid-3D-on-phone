@@ -1,0 +1,980 @@
+{
+  "moves": [
+    {
+      "from": "src/actions/catalog.js",
+      "to": "apps/mc-now/actions/catalog.js"
+    },
+    {
+      "from": "src/actions/goal.js",
+      "to": "apps/mc-now/actions/goal.js"
+    },
+    {
+      "from": "src/actions/heading.mjs",
+      "to": "apps/mc-now/actions/heading.mjs"
+    },
+    {
+      "from": "src/actions/log.js",
+      "to": "apps/mc-now/actions/log.js"
+    },
+    {
+      "from": "src/actions/pick.js",
+      "to": "packages/core/pick.js"
+    },
+    {
+      "from": "src/actions/pool.js",
+      "to": "apps/mc-now/actions/pool.js"
+    },
+    {
+      "from": "src/actions/queue.js",
+      "to": "apps/mc-now/actions/queue.js"
+    },
+    {
+      "from": "src/actions/runner.js",
+      "to": "apps/mc-now/actions/runner.js"
+    },
+    {
+      "from": "src/actions/safety.js",
+      "to": "apps/mc-now/actions/safety.js"
+    },
+    {
+      "from": "src/actions/skills.js",
+      "to": "apps/mc-now/actions/skills.js"
+    },
+    {
+      "from": "src/app/sheets.js",
+      "to": "packages/core/app/sheets.js"
+    },
+    {
+      "from": "src/app/sources.js",
+      "to": "packages/core/app/sources.js"
+    },
+    {
+      "from": "src/brain/client.js",
+      "to": "packages/core/brain/client.js"
+    },
+    {
+      "from": "src/brain/index.js",
+      "to": "packages/core/brain/index.js"
+    },
+    {
+      "from": "src/brain/key.js",
+      "to": "packages/core/brain/key.js"
+    },
+    {
+      "from": "src/brain/play-prompt.js",
+      "to": "packages/core/brain/play-prompt.js"
+    },
+    {
+      "from": "src/brain/prompt.js",
+      "to": "packages/core/brain/prompt.js"
+    },
+    {
+      "from": "src/brain/validate.js",
+      "to": "packages/core/brain/validate.js"
+    },
+    {
+      "from": "src/cli.js",
+      "to": "apps/mc-now/cli.js"
+    },
+    {
+      "from": "src/clients.js",
+      "to": "apps/mc-now/clients.js"
+    },
+    {
+      "from": "src/discover.js",
+      "to": "apps/mc-now/discover.js"
+    },
+    {
+      "from": "src/drivers/dryrun.js",
+      "to": "apps/mc-now/drivers/dryrun.js"
+    },
+    {
+      "from": "src/drivers/index.js",
+      "to": "apps/mc-now/drivers/index.js"
+    },
+    {
+      "from": "src/drivers/keyboard/host.js",
+      "to": "apps/mc-now/drivers/keyboard/host.js"
+    },
+    {
+      "from": "src/drivers/keyboard/index.js",
+      "to": "apps/mc-now/drivers/keyboard/index.js"
+    },
+    {
+      "from": "src/drivers/keyboard/keys.js",
+      "to": "apps/mc-now/drivers/keyboard/keys.js"
+    },
+    {
+      "from": "src/drivers/mcctp/index.js",
+      "to": "apps/mc-now/drivers/mcctp/index.js"
+    },
+    {
+      "from": "src/drivers/mineflayer/index.js",
+      "to": "apps/mc-now/drivers/mineflayer/index.js"
+    },
+    {
+      "from": "src/events-log.js",
+      "to": "apps/mc-now/events-log.js"
+    },
+    {
+      "from": "src/frames/compose.js",
+      "to": "packages/core/frames/compose.js"
+    },
+    {
+      "from": "src/frames/cuts.js",
+      "to": "packages/core/frames/cuts.js"
+    },
+    {
+      "from": "src/frames/layout.js",
+      "to": "packages/core/frames/layout.js"
+    },
+    {
+      "from": "src/frames/pack.js",
+      "to": "packages/core/frames/pack.js"
+    },
+    {
+      "from": "src/frames/pipeline.js",
+      "to": "packages/core/frames/pipeline.js"
+    },
+    {
+      "from": "src/frames/png.js",
+      "to": "packages/core/frames/png.js"
+    },
+    {
+      "from": "src/frames/scale.js",
+      "to": "packages/core/frames/scale.js"
+    },
+    {
+      "from": "src/frames/sheet.js",
+      "to": "packages/core/frames/sheet.js"
+    },
+    {
+      "from": "src/frames/tiers.js",
+      "to": "packages/core/frames/tiers.js"
+    },
+    {
+      "from": "src/frames/tokens.js",
+      "to": "packages/core/frames/tokens.js"
+    },
+    {
+      "from": "src/game/adapter.mjs",
+      "to": "packages/core/game/adapter.mjs"
+    },
+    {
+      "from": "src/gamechat.js",
+      "to": "apps/mc-now/gamechat.js"
+    },
+    {
+      "from": "src/gate/rate.js",
+      "to": "packages/core/gate/rate.js"
+    },
+    {
+      "from": "src/gate/track.js",
+      "to": "packages/core/gate/track.js"
+    },
+    {
+      "from": "src/gate/vision.js",
+      "to": "packages/core/gate/vision.js"
+    },
+    {
+      "from": "src/hub.js",
+      "to": "packages/core/hub.js"
+    },
+    {
+      "from": "src/launch.js",
+      "to": "apps/mc-now/launch.js"
+    },
+    {
+      "from": "src/layout.js",
+      "to": "packages/core/layout.js"
+    },
+    {
+      "from": "src/notify.js",
+      "to": "apps/mc-now/notify.js"
+    },
+    {
+      "from": "src/novelty.js",
+      "to": "packages/core/novelty.js"
+    },
+    {
+      "from": "src/observe/logs.mjs",
+      "to": "apps/mc-now/observe/logs.mjs"
+    },
+    {
+      "from": "src/observe/state.mjs",
+      "to": "apps/mc-now/observe/state.mjs"
+    },
+    {
+      "from": "src/observe/verdict.mjs",
+      "to": "packages/bench/verdict.mjs"
+    },
+    {
+      "from": "src/overlay.js",
+      "to": "packages/core/overlay.js"
+    },
+    {
+      "from": "src/pack/index.js",
+      "to": "packages/core/pack/index.js"
+    },
+    {
+      "from": "src/pack/pack.js",
+      "to": "packages/core/pack/pack.js"
+    },
+    {
+      "from": "src/pack/sheet.js",
+      "to": "packages/core/pack/sheet.js"
+    },
+    {
+      "from": "src/pack/tiers.js",
+      "to": "packages/core/pack/tiers.js"
+    },
+    {
+      "from": "src/pack/tokens.js",
+      "to": "packages/core/pack/tokens.js"
+    },
+    {
+      "from": "src/params.js",
+      "to": "packages/core/params.js"
+    },
+    {
+      "from": "src/perceive/visible-probe.mjs",
+      "to": "apps/mc-now/perceive/visible-probe.mjs"
+    },
+    {
+      "from": "src/pipeline.js",
+      "to": "packages/core/pipeline.js"
+    },
+    {
+      "from": "src/rcon.js",
+      "to": "apps/mc-now/rcon.js"
+    },
+    {
+      "from": "src/rules/png.js",
+      "to": "packages/core/rules/png.js"
+    },
+    {
+      "from": "src/rules/scale.js",
+      "to": "packages/core/rules/scale.js"
+    },
+    {
+      "from": "src/rules/score.js",
+      "to": "packages/core/rules/score.js"
+    },
+    {
+      "from": "src/scene/depth.js",
+      "to": "packages/vision/scene/depth.js"
+    },
+    {
+      "from": "src/scene/radar.js",
+      "to": "packages/vision/scene/radar.js"
+    },
+    {
+      "from": "src/scene/scan.js",
+      "to": "packages/vision/scene/scan.js"
+    },
+    {
+      "from": "src/scene/sgm.js",
+      "to": "packages/vision/scene/sgm.js"
+    },
+    {
+      "from": "src/segment.js",
+      "to": "packages/core/segment.js"
+    },
+    {
+      "from": "src/select.js",
+      "to": "packages/core/select.js"
+    },
+    {
+      "from": "src/serve.js",
+      "to": "apps/mc-now/server/serve.js"
+    },
+    {
+      "from": "src/session.js",
+      "to": "apps/mc-now/server/session.js"
+    },
+    {
+      "from": "src/sheet.js",
+      "to": "packages/core/sheet.js"
+    },
+    {
+      "from": "src/shot.js",
+      "to": "packages/core/shot.js"
+    },
+    {
+      "from": "src/timebase.js",
+      "to": "packages/core/timebase.js"
+    },
+    {
+      "from": "src/window.js",
+      "to": "packages/core/window.js"
+    },
+    {
+      "from": "space3d/attic/mbs.mjs",
+      "to": "packages/vision/attic/mbs.mjs"
+    },
+    {
+      "from": "space3d/attic/planeprior.mjs",
+      "to": "packages/vision/attic/planeprior.mjs"
+    },
+    {
+      "from": "space3d/attic/probe-mbs.mjs",
+      "to": "packages/vision/attic/probe-mbs.mjs"
+    },
+    {
+      "from": "space3d/attic/README.md",
+      "to": "packages/vision/attic/README.md"
+    },
+    {
+      "from": "space3d/attic/xcheck.mjs",
+      "to": "packages/vision/attic/xcheck.mjs"
+    },
+    {
+      "from": "space3d/cvsgbm.mjs",
+      "to": "packages/vision/cvsgbm.mjs"
+    },
+    {
+      "from": "space3d/dataset.mjs",
+      "to": "packages/vision/dataset.mjs"
+    },
+    {
+      "from": "space3d/depthsrc.mjs",
+      "to": "packages/vision/depthsrc.mjs"
+    },
+    {
+      "from": "space3d/dynamic.mjs",
+      "to": "packages/vision/dynamic.mjs"
+    },
+    {
+      "from": "space3d/ground.mjs",
+      "to": "packages/vision/ground.mjs"
+    },
+    {
+      "from": "space3d/groundheight.mjs",
+      "to": "packages/vision/groundheight.mjs"
+    },
+    {
+      "from": "space3d/groundprior.mjs",
+      "to": "packages/vision/groundprior.mjs"
+    },
+    {
+      "from": "space3d/gt.js",
+      "to": "packages/vision/gt.js"
+    },
+    {
+      "from": "space3d/mc/act-discrete.mjs",
+      "to": "packages/servo/act-discrete.mjs"
+    },
+    {
+      "from": "space3d/mc/actions.mjs",
+      "to": "apps/robot/actions.mjs"
+    },
+    {
+      "from": "space3d/mc/agent-state.mjs",
+      "to": "packages/servo/agent-state.mjs"
+    },
+    {
+      "from": "space3d/mc/anvil.mjs",
+      "to": "apps/mc-now/world/anvil.mjs"
+    },
+    {
+      "from": "space3d/mc/arena.mjs",
+      "to": "apps/mc-now/arena/arena.mjs"
+    },
+    {
+      "from": "space3d/mc/blockgt.mjs",
+      "to": "packages/vision/blockgt.mjs"
+    },
+    {
+      "from": "space3d/mc/blockworld.mjs",
+      "to": "apps/mc-now/world/blockworld.mjs"
+    },
+    {
+      "from": "space3d/mc/canDo.mjs",
+      "to": "apps/mc-now/sim/canDo.mjs"
+    },
+    {
+      "from": "space3d/mc/combat.mjs",
+      "to": "packages/servo/combat.mjs"
+    },
+    {
+      "from": "space3d/mc/detect-live.mjs",
+      "to": "packages/semantic/detect-live.mjs"
+    },
+    {
+      "from": "space3d/mc/detect-mob.mjs",
+      "to": "packages/semantic/detect-mob.mjs"
+    },
+    {
+      "from": "space3d/mc/detect.mjs",
+      "to": "packages/semantic/detect.mjs"
+    },
+    {
+      "from": "space3d/mc/exec.mjs",
+      "to": "apps/robot/exec.mjs"
+    },
+    {
+      "from": "space3d/mc/fake.mjs",
+      "to": "apps/mc-now/sim/fake.mjs"
+    },
+    {
+      "from": "space3d/mc/frames.mjs",
+      "to": "apps/mc-now/arena/frames.mjs"
+    },
+    {
+      "from": "space3d/mc/mcpath.mjs",
+      "to": "apps/mc-now/world/mcpath.mjs"
+    },
+    {
+      "from": "space3d/mc/mcroom.mjs",
+      "to": "apps/mc-now/world/mcroom.mjs"
+    },
+    {
+      "from": "space3d/mc/natural.mjs",
+      "to": "apps/mc-now/world/natural.mjs"
+    },
+    {
+      "from": "space3d/mc/perceive/diff.mjs",
+      "to": "packages/semantic/perceive/diff.mjs"
+    },
+    {
+      "from": "space3d/mc/perceive/mobs.mjs",
+      "to": "packages/semantic/perceive/mobs.mjs"
+    },
+    {
+      "from": "space3d/mc/perceive/range.mjs",
+      "to": "packages/semantic/perceive/range.mjs"
+    },
+    {
+      "from": "space3d/mc/perceive/scan.mjs",
+      "to": "packages/semantic/perceive/scan.mjs"
+    },
+    {
+      "from": "space3d/mc/pose.mjs",
+      "to": "packages/vision/pose.mjs"
+    },
+    {
+      "from": "space3d/mc/reach.mjs",
+      "to": "apps/robot/reach.mjs"
+    },
+    {
+      "from": "space3d/mc/safety.mjs",
+      "to": "packages/servo/safety.mjs"
+    },
+    {
+      "from": "space3d/mc/scan.mjs",
+      "to": "packages/vision/scan.mjs"
+    },
+    {
+      "from": "space3d/mc/sceneplan.mjs",
+      "to": "packages/vision/sceneplan.mjs"
+    },
+    {
+      "from": "space3d/mc/sense.mjs",
+      "to": "packages/semantic/sense.mjs"
+    },
+    {
+      "from": "space3d/mc/servo.mjs",
+      "to": "packages/servo/servo.mjs"
+    },
+    {
+      "from": "space3d/mc/stereo.mjs",
+      "to": "packages/semantic/stereo.mjs"
+    },
+    {
+      "from": "space3d/mc/tasks/duel-servo.mjs",
+      "to": "packages/servo/tasks/duel-servo.mjs"
+    },
+    {
+      "from": "space3d/mc/track.mjs",
+      "to": "packages/semantic/track.mjs"
+    },
+    {
+      "from": "space3d/mc/visible.mjs",
+      "to": "apps/mc-now/world/visible.mjs"
+    },
+    {
+      "from": "space3d/mc/vision.mjs",
+      "to": "packages/semantic/vision.mjs"
+    },
+    {
+      "from": "space3d/mc/voxdepth.mjs",
+      "to": "apps/mc-now/world/voxdepth.mjs"
+    },
+    {
+      "from": "space3d/measure.mjs",
+      "to": "packages/vision/measure.mjs"
+    },
+    {
+      "from": "space3d/occupancy.js",
+      "to": "packages/vision/occupancy.js"
+    },
+    {
+      "from": "space3d/pgo.mjs",
+      "to": "packages/vision/pgo.mjs"
+    },
+    {
+      "from": "space3d/pipeline.mjs",
+      "to": "packages/vision/pipeline.mjs"
+    },
+    {
+      "from": "space3d/plan/actions.mjs",
+      "to": "packages/vision/plan/actions.mjs"
+    },
+    {
+      "from": "space3d/plan/steps.mjs",
+      "to": "packages/vision/plan/steps.mjs"
+    },
+    {
+      "from": "space3d/planner.mjs",
+      "to": "packages/vision/planner.mjs"
+    },
+    {
+      "from": "space3d/png.mjs",
+      "to": "packages/vision/png.mjs"
+    },
+    {
+      "from": "space3d/pngread.mjs",
+      "to": "packages/vision/pngread.mjs"
+    },
+    {
+      "from": "space3d/README.md",
+      "to": "packages/vision/README.md"
+    },
+    {
+      "from": "space3d/rectify.mjs",
+      "to": "packages/vision/rectify.mjs"
+    },
+    {
+      "from": "space3d/render.mjs",
+      "to": "packages/vision/render.mjs"
+    },
+    {
+      "from": "space3d/robot/real/actions.mjs",
+      "to": "apps/robot/real/actions.mjs"
+    },
+    {
+      "from": "space3d/sgm-extra.mjs",
+      "to": "packages/vision/sgm-extra.mjs"
+    },
+    {
+      "from": "space3d/steps/eval.mjs",
+      "to": "packages/vision/steps/eval.mjs"
+    },
+    {
+      "from": "space3d/steps/front.mjs",
+      "to": "packages/vision/steps/front.mjs"
+    },
+    {
+      "from": "space3d/steps/fuse.mjs",
+      "to": "packages/vision/steps/fuse.mjs"
+    },
+    {
+      "from": "space3d/steps/map.mjs",
+      "to": "packages/vision/steps/map.mjs"
+    },
+    {
+      "from": "space3d/steps/shots.mjs",
+      "to": "packages/vision/steps/shots.mjs"
+    },
+    {
+      "from": "space3d/surface.js",
+      "to": "packages/vision/surface.js"
+    },
+    {
+      "from": "space3d/tsdf.js",
+      "to": "packages/vision/tsdf.js"
+    },
+    {
+      "from": "space3d/vo.mjs",
+      "to": "packages/vision/vo.mjs"
+    },
+    {
+      "from": "space3d/walkmap.js",
+      "to": "packages/vision/walkmap.js"
+    },
+    {
+      "from": "space3d/tools/action-probe.mjs",
+      "to": "apps/mc-now/tools/action-probe.mjs"
+    },
+    {
+      "from": "space3d/tools/args.mjs",
+      "to": "packages/vision/tools/args.mjs"
+    },
+    {
+      "from": "space3d/tools/batch-run.mjs",
+      "to": "packages/vision/tools/batch-run.mjs"
+    },
+    {
+      "from": "space3d/tools/batch-summary.mjs",
+      "to": "packages/vision/tools/batch-summary.mjs"
+    },
+    {
+      "from": "space3d/tools/bench.mjs",
+      "to": "packages/vision/tools/bench.mjs"
+    },
+    {
+      "from": "space3d/tools/check-calib.mjs",
+      "to": "packages/vision/tools/check-calib.mjs"
+    },
+    {
+      "from": "space3d/tools/collect-mob-frames.mjs",
+      "to": "apps/mc-now/tools/collect-mob-frames.mjs"
+    },
+    {
+      "from": "space3d/tools/front-bench.mjs",
+      "to": "packages/vision/tools/front-bench.mjs"
+    },
+    {
+      "from": "space3d/tools/gen-detect-golden.mjs",
+      "to": "packages/semantic/tools/gen-detect-golden.mjs"
+    },
+    {
+      "from": "space3d/tools/ground-prior-eval.mjs",
+      "to": "packages/vision/tools/ground-prior-eval.mjs"
+    },
+    {
+      "from": "space3d/tools/gt-natural.mjs",
+      "to": "apps/mc-now/tools/gt-natural.mjs"
+    },
+    {
+      "from": "space3d/tools/harness/combat-report.mjs",
+      "to": "apps/mc-now/tools/harness/combat-report.mjs"
+    },
+    {
+      "from": "space3d/tools/harness/env.mjs",
+      "to": "apps/mc-now/tools/harness/env.mjs"
+    },
+    {
+      "from": "space3d/tools/harness/run.mjs",
+      "to": "packages/vision/tools/harness/run.mjs"
+    },
+    {
+      "from": "space3d/tools/harness/summary.mjs",
+      "to": "packages/vision/tools/harness/summary.mjs"
+    },
+    {
+      "from": "space3d/tools/make-ground-labels.mjs",
+      "to": "packages/vision/tools/make-ground-labels.mjs"
+    },
+    {
+      "from": "space3d/tools/make-scanner.mjs",
+      "to": "packages/vision/tools/make-scanner.mjs"
+    },
+    {
+      "from": "space3d/tools/make-viewer.mjs",
+      "to": "packages/vision/tools/make-viewer.mjs"
+    },
+    {
+      "from": "space3d/tools/mc-actions-bench.mjs",
+      "to": "apps/mc-now/tools/mc-actions-bench.mjs"
+    },
+    {
+      "from": "space3d/tools/mc-capture-natural.mjs",
+      "to": "apps/mc-now/tools/mc-capture-natural.mjs"
+    },
+    {
+      "from": "space3d/tools/mc-capture-traj.mjs",
+      "to": "apps/mc-now/tools/mc-capture-traj.mjs"
+    },
+    {
+      "from": "space3d/tools/mc-capture.mjs",
+      "to": "apps/mc-now/tools/mc-capture.mjs"
+    },
+    {
+      "from": "space3d/tools/mc-demo-patrol.mjs",
+      "to": "apps/mc-now/tools/mc-demo-patrol.mjs"
+    },
+    {
+      "from": "space3d/tools/mc-live-run.mjs",
+      "to": "apps/mc-now/tools/mc-live-run.mjs"
+    },
+    {
+      "from": "space3d/tools/mc-plan-precheck.mjs",
+      "to": "apps/mc-now/tools/mc-plan-precheck.mjs"
+    },
+    {
+      "from": "space3d/tools/mc-steps-run.mjs",
+      "to": "apps/mc-now/tools/mc-steps-run.mjs"
+    },
+    {
+      "from": "space3d/tools/parkour-census.mjs",
+      "to": "apps/mc-now/tools/parkour-census.mjs"
+    },
+    {
+      "from": "space3d/tools/plan-demo.mjs",
+      "to": "apps/robot/tools/plan-demo.mjs"
+    },
+    {
+      "from": "space3d/tools/plan-replay.mjs",
+      "to": "packages/vision/tools/plan-replay.mjs"
+    },
+    {
+      "from": "space3d/tools/probe-change.mjs",
+      "to": "packages/vision/tools/probe-change.mjs"
+    },
+    {
+      "from": "space3d/tools/probe-depth.mjs",
+      "to": "packages/vision/tools/probe-depth.mjs"
+    },
+    {
+      "from": "space3d/tools/probe-land.mjs",
+      "to": "packages/vision/tools/probe-land.mjs"
+    },
+    {
+      "from": "space3d/tools/probe-mask.mjs",
+      "to": "packages/vision/tools/probe-mask.mjs"
+    },
+    {
+      "from": "space3d/tools/probe-pose.mjs",
+      "to": "packages/vision/tools/probe-pose.mjs"
+    },
+    {
+      "from": "space3d/tools/probe-strafe.mjs",
+      "to": "packages/vision/tools/probe-strafe.mjs"
+    },
+    {
+      "from": "space3d/tools/probes/focus-probe.mjs",
+      "to": "apps/mc-now/tools/probes/focus-probe.mjs"
+    },
+    {
+      "from": "space3d/tools/probes/mob-probe.mjs",
+      "to": "apps/mc-now/tools/probes/mob-probe.mjs"
+    },
+    {
+      "from": "space3d/tools/probes/nav-probe.mjs",
+      "to": "apps/mc-now/tools/probes/nav-probe.mjs"
+    },
+    {
+      "from": "space3d/tools/probes/range-probe.mjs",
+      "to": "apps/mc-now/tools/probes/range-probe.mjs"
+    },
+    {
+      "from": "space3d/tools/probes/_cli.mjs",
+      "to": "apps/mc-now/tools/probes/_cli.mjs"
+    },
+    {
+      "from": "space3d/tools/regress.mjs",
+      "to": "packages/vision/tools/regress.mjs"
+    },
+    {
+      "from": "space3d/tools/split-dataset.mjs",
+      "to": "packages/vision/tools/split-dataset.mjs"
+    },
+    {
+      "from": "space3d/tools/step1.mjs",
+      "to": "packages/vision/tools/step1.mjs"
+    },
+    {
+      "from": "space3d/tools/stereo-range.mjs",
+      "to": "apps/mc-now/tools/stereo-range.mjs"
+    },
+    {
+      "from": "space3d/tools/sweep.mjs",
+      "to": "packages/vision/tools/sweep.mjs"
+    },
+    {
+      "from": "space3d/tools/traj-eval.mjs",
+      "to": "packages/vision/tools/traj-eval.mjs"
+    },
+    {
+      "from": "space3d/tools/vision-combat.mjs",
+      "to": "apps/mc-now/tools/vision-combat.mjs"
+    },
+    {
+      "from": "space3d/tools/vision-fight.mjs",
+      "to": "apps/mc-now/tools/vision-fight.mjs"
+    },
+    {
+      "from": "tools/ai-state.mjs",
+      "to": "apps/mc-now/tools/ai-state.mjs"
+    },
+    {
+      "from": "tools/harness/preflight.mjs",
+      "to": "apps/mc-now/tools/harness/preflight.mjs"
+    },
+    {
+      "from": "tools/harness/scenes.mjs",
+      "to": "apps/mc-now/tools/harness/scenes.mjs"
+    },
+    {
+      "from": "tools/launch-ai.mjs",
+      "to": "apps/mc-now/tools/launch-ai.mjs"
+    },
+    {
+      "from": "tools/launch-cam.mjs",
+      "to": "packages/vision/tools/launch-cam.mjs"
+    },
+    {
+      "from": "tools/mcctp-patch/build.mjs",
+      "to": "packages/vision/tools/mcctp-patch/build.mjs"
+    },
+    {
+      "from": "tools/probe-play.mjs",
+      "to": "apps/mc-now/tools/probe-play.mjs"
+    },
+    {
+      "from": "tools/probe-skills.mjs",
+      "to": "apps/mc-now/tools/probe-skills.mjs"
+    },
+    {
+      "from": "tools/proto/bench_sgm.mjs",
+      "to": "packages/vision/tools/proto/bench_sgm.mjs"
+    },
+    {
+      "from": "tools/proto/field_truth.mjs",
+      "to": "packages/vision/tools/proto/field_truth.mjs"
+    },
+    {
+      "from": "tools/proto/scan_offline.mjs",
+      "to": "packages/vision/tools/proto/scan_offline.mjs"
+    },
+    {
+      "from": "tools/proto/scene_e2e.mjs",
+      "to": "packages/vision/tools/proto/scene_e2e.mjs"
+    },
+    {
+      "from": "tools/what-can-i-see.mjs",
+      "to": "apps/mc-now/tools/what-can-i-see.mjs"
+    },
+    {
+      "from": "space3d/test/act-discrete.test.mjs",
+      "to": "test/act-discrete.test.mjs"
+    },
+    {
+      "from": "space3d/test/actions.test.mjs",
+      "to": "test/actions.test.mjs"
+    },
+    {
+      "from": "space3d/test/combat.test.mjs",
+      "to": "test/combat.test.mjs"
+    },
+    {
+      "from": "space3d/test/detect-live-golden.test.mjs",
+      "to": "test/detect-live-golden.test.mjs"
+    },
+    {
+      "from": "space3d/test/detect.test.mjs",
+      "to": "test/detect.test.mjs"
+    },
+    {
+      "from": "space3d/test/duel-servo.test.mjs",
+      "to": "test/duel-servo.test.mjs"
+    },
+    {
+      "from": "space3d/test/exec.test.mjs",
+      "to": "test/exec.test.mjs"
+    },
+    {
+      "from": "space3d/test/golden/detect-live.json",
+      "to": "test/golden/detect-live.json"
+    },
+    {
+      "from": "space3d/test/golden/mcroom5-gt373.json",
+      "to": "test/golden/mcroom5-gt373.json"
+    },
+    {
+      "from": "space3d/test/golden/natopen-gt373.json",
+      "to": "test/golden/natopen-gt373.json"
+    },
+    {
+      "from": "space3d/test/golden/natopen-sgm373-best.json",
+      "to": "test/golden/natopen-sgm373-best.json"
+    },
+    {
+      "from": "space3d/test/golden/room-gt320.json",
+      "to": "test/golden/room-gt320.json"
+    },
+    {
+      "from": "space3d/test/golden/room-sgm320-2pass.json",
+      "to": "test/golden/room-sgm320-2pass.json"
+    },
+    {
+      "from": "space3d/test/golden/room-sgm320-c.json",
+      "to": "test/golden/room-sgm320-c.json"
+    },
+    {
+      "from": "space3d/test/groundprior.test.mjs",
+      "to": "test/groundprior.test.mjs"
+    },
+    {
+      "from": "space3d/test/gt-png.test.mjs",
+      "to": "test/gt-png.test.mjs"
+    },
+    {
+      "from": "space3d/test/mc-frames.test.mjs",
+      "to": "test/mc-frames.test.mjs"
+    },
+    {
+      "from": "space3d/test/mcactions.test.mjs",
+      "to": "test/mcactions.test.mjs"
+    },
+    {
+      "from": "space3d/test/occupancy.test.mjs",
+      "to": "test/occupancy.test.mjs"
+    },
+    {
+      "from": "space3d/test/parkour.test.mjs",
+      "to": "test/parkour.test.mjs"
+    },
+    {
+      "from": "space3d/test/pgo.test.mjs",
+      "to": "test/pgo.test.mjs"
+    },
+    {
+      "from": "space3d/test/planeprior.test.mjs",
+      "to": "test/planeprior.test.mjs"
+    },
+    {
+      "from": "space3d/test/planner.test.mjs",
+      "to": "test/planner.test.mjs"
+    },
+    {
+      "from": "space3d/test/scan.test.mjs",
+      "to": "test/scan.test.mjs"
+    },
+    {
+      "from": "space3d/test/sense.test.mjs",
+      "to": "test/sense.test.mjs"
+    },
+    {
+      "from": "space3d/test/servo.test.mjs",
+      "to": "test/servo.test.mjs"
+    },
+    {
+      "from": "space3d/test/steps.test.mjs",
+      "to": "test/steps.test.mjs"
+    },
+    {
+      "from": "space3d/test/stereo.test.mjs",
+      "to": "test/stereo.test.mjs"
+    },
+    {
+      "from": "space3d/test/surface.test.mjs",
+      "to": "test/surface.test.mjs"
+    },
+    {
+      "from": "space3d/test/synth-frame.mjs",
+      "to": "test/synth-frame.mjs"
+    },
+    {
+      "from": "space3d/test/track.test.mjs",
+      "to": "test/track-mc.test.mjs"
+    },
+    {
+      "from": "space3d/test/tsdf.test.mjs",
+      "to": "test/tsdf.test.mjs"
+    },
+    {
+      "from": "space3d/test/vision.test.mjs",
+      "to": "test/vision.test.mjs"
+    },
+    {
+      "from": "space3d/test/vo.test.mjs",
+      "to": "test/vo.test.mjs"
+    },
+    {
+      "from": "space3d/test/walkmap.test.mjs",
+      "to": "test/walkmap.test.mjs"
+    }
+  ]
+}

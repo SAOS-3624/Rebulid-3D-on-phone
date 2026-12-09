@@ -1,0 +1,747 @@
+{
+  "scene": "minecraft",
+  "title": "我的世界（协议级，能看世界）",
+  "driver": "mineflayer",
+  "note": "只有 mineflayer 这种能读世界的 driver 才给这几个动作；键鼠宏做不到 goto/mine。",
+  "hints": "【走】1 格 = 1 米。走路 4.3 米/秒，疾跑 5.6，潜行 1.3。「走 3 米」≈按住 W 0.7 秒。\n【跳】一次跳只升高 1.25 格、滞空约 0.5 秒，落点最多往前挪 2~3 格。\n  · 高**一格**的台阶 → 用 hop；单用 walk 会一直顶在那级台阶上。\n  · 高**两格** → 跳不上去，别试。绕路，或放方块垫脚（use 对着脚下）。\n  · hop 连做两次没上去就是两格高，第三次一定没用 → 换方式：绕路 / 从低处上 / 换方向。\n  · 沟 ≤3 格 hop 能过；≥4 格别跳，会掉下去。\n【坑里】四周都比自己高、只看得见一小片天 → 先转身找**最低的那一边**（能看到远处景色那面就是出口）。\n【掉下去】≥4 格掉血，≥10 格可能摔死。看不清下面多深就别跳。\n【水】画面发蓝 / 准星下面是水面 / 血条上方有气泡 = 在水里。水里 walk 几乎不动，用 swim 上浮。\n  · 上浮两次还是又暗又窄、四周全是石壁 → 被石缝或洞顶卡住：swim 带 forward:true（一边上浮一边朝准星方向游），先 turn 到有亮光那面。\n  · 四周全是水、看不到岸（大河/海）→ 认准陆地（绿色/棕色）一直游，swim 带 forward。\n  · 浮到水面再往岸边走。氧气泡快没了先 swim，别挖。\n【挖】徒手石头约 7.5 秒，木镐 1.2，石镐 0.6，铁镐 0.4；不知道手里是什么按 1.6 秒/块估。\n  准星必须对着方块，对天空/水/远处挖不动。挖脚下会掉下去。基岩挖不动。挖 3 秒画面没变化就换位置。\n【打】冷却 0.6 秒，一下一下打，连点没用。超过 3 格打不到，先转身对准。苦力怕打一下就退。\n【用/吃】吃东西按住右键约 1.6 秒；放方块要对着地面或侧面，对着天空放不了。\n【HUD】血条在下方中间、饥饿条在右边、氧气泡在血条上方。低于一半先吃或先退。\n【周边】scan 会横着挪一格、用挪之前和之后的两帧量深度，然后回一行【周边】：`前 4.5` = 正前方 4.5 格有东西；`--` = 看过，16 格内什么都没有；`?` = 没看过。\n  · 每次动作的回复末尾都会带一行【周边】，那是**你自己之前看到的**，会随时间变旧。\n  · 走进新地方、要挑方向、或者 `?` 太多的时候，先 scan 一次再决定。\n  · 它会真的往旁边挪一格：贴着悬崖、岩浆、深水的时候别用。",
+  "actions": [
+    {
+      "id": "follow",
+      "title": "跟着玩家",
+      "requires": [
+        "world",
+        "input"
+      ],
+      "params": {
+        "radius": {
+          "type": "number",
+          "min": 2,
+          "max": 8,
+          "default": 4
+        }
+      },
+      "timeoutMs": 120000,
+      "risk": "move",
+      "sayHint": "我跟着你"
+    },
+    {
+      "id": "come",
+      "title": "走到玩家身边",
+      "requires": [
+        "world",
+        "input"
+      ],
+      "params": {},
+      "timeoutMs": 60000,
+      "risk": "move",
+      "sayHint": "来了"
+    },
+    {
+      "id": "turn",
+      "title": "转视角",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "deg": {
+          "type": "number",
+          "min": -180,
+          "max": 180
+        }
+      },
+      "timeoutMs": 4000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "正=右转（顺时针，俯视）。读回 yaw 确认真的转了；差 3° 以上报 clamped。"
+    },
+    {
+      "id": "look",
+      "title": "抬头/低头",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "deg": {
+          "type": "number",
+          "min": -90,
+          "max": 90
+        }
+      },
+      "timeoutMs": 4000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "正=抬头。内部是 pitch 减去度数（MC 的 pitch 正=向下）。"
+    },
+    {
+      "id": "level",
+      "title": "把视线放平",
+      "requires": [
+        "input"
+      ],
+      "params": {},
+      "timeoutMs": 4000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "俯仰归零（绝对）。画面里看不到地平线（满屏地面/水/近墙）时先用它。"
+    },
+    {
+      "id": "scan",
+      "title": "量周围多远",
+      "requires": [
+        "input"
+      ],
+      "params": {},
+      "timeoutMs": 25000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "横着挪一格，用位移前后的两帧量深度，回一行【周边】。右侧被挡就往左。"
+    },
+    {
+      "id": "walk",
+      "title": "前进/后退",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "m": {
+          "type": "number",
+          "min": -20,
+          "max": 20
+        },
+        "sprint": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "timeoutMs": 30000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "正=前进。累计位移闭环：撞墙 800ms 不动就提前收工并报 blocked，不是发完指令算成功。"
+    },
+    {
+      "id": "strafe",
+      "title": "左右平移",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "m": {
+          "type": "number",
+          "min": -20,
+          "max": 20
+        }
+      },
+      "timeoutMs": 30000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "正=右移。和 walk 共用闭环实现。"
+    },
+    {
+      "id": "jump",
+      "title": "跳",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "n": {
+          "type": "number",
+          "min": 1,
+          "max": 10,
+          "default": 1
+        }
+      },
+      "timeoutMs": 12000,
+      "risk": "move",
+      "sayHint": null
+    },
+    {
+      "id": "hop",
+      "title": "跳着前进（爬一格台阶）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "m": {
+          "type": "number",
+          "min": -8,
+          "max": 8,
+          "default": 2
+        },
+        "n": {
+          "type": "number",
+          "min": 1,
+          "max": 6,
+          "default": 2
+        }
+      },
+      "timeoutMs": 30000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "前进+连跳同时按。高一格的台阶用它；单独 walk 会撞墙，单独 jump 只原地跳。"
+    },
+    {
+      "id": "swim",
+      "title": "在水里上浮 / 往前游",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "sec": {
+          "type": "number",
+          "min": 0.3,
+          "max": 6,
+          "default": 1.5
+        },
+        "forward": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "timeoutMs": 12000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "连续按空格上浮。画面发蓝/准星下面是水面/氧气条出现时先用它。**四周全是水、上不了岸：把 forward 设成 true**（一边上浮一边朝准星方向游），这是从大河/海里游出去的唯一办法。"
+    },
+    {
+      "id": "dig",
+      "title": "挖准星对着的方块",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "n": {
+          "type": "number",
+          "min": 1,
+          "max": 16,
+          "default": 1
+        }
+      },
+      "timeoutMs": 60000,
+      "risk": "destroy",
+      "sayHint": null,
+      "note": "每块单独限时（基岩/领地保护会让 dig 永不返回）。准星 5 格内没方块报 nothing。"
+    },
+    {
+      "id": "attack",
+      "title": "打附近的生物",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "n": {
+          "type": "number",
+          "min": 1,
+          "max": 10,
+          "default": 1
+        }
+      },
+      "timeoutMs": 20000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "4 格内最近的 mob/player。打之前先 lookAt，否则会打空。"
+    },
+    {
+      "id": "use",
+      "title": "用一次手上的东西",
+      "requires": [
+        "input"
+      ],
+      "params": {},
+      "timeoutMs": 6000,
+      "risk": "move",
+      "sayHint": null
+    },
+    {
+      "id": "wait",
+      "title": "等一会儿",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "sec": {
+          "type": "number",
+          "min": 0,
+          "max": 30,
+          "default": 1
+        }
+      },
+      "timeoutMs": 35000,
+      "risk": "read",
+      "sayHint": null,
+      "feedback": false
+    },
+    {
+      "id": "say",
+      "title": "说一句话",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "text": {
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "timeoutMs": 5000,
+      "risk": "read",
+      "sayHint": null
+    },
+    {
+      "id": "goto",
+      "title": "走到坐标",
+      "requires": [
+        "world",
+        "input"
+      ],
+      "params": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "z": {
+          "type": "number"
+        }
+      },
+      "timeoutMs": 60000,
+      "risk": "move",
+      "sayHint": "我过去"
+    },
+    {
+      "id": "mine",
+      "title": "挖方块",
+      "requires": [
+        "world",
+        "input"
+      ],
+      "params": {
+        "block": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "count": {
+          "type": "number",
+          "min": 1,
+          "max": 128,
+          "default": 8
+        }
+      },
+      "timeoutMs": 180000,
+      "risk": "destroy",
+      "sayHint": "我挖一下"
+    },
+    {
+      "id": "respawn",
+      "title": "死了就重生",
+      "requires": [
+        "input"
+      ],
+      "params": {},
+      "timeoutMs": 6000,
+      "risk": "read",
+      "sayHint": "我死了，重生一下",
+      "note": "只有 mcctp 有（要点死亡界面上的按钮）。驱动层还有一道死亡反射：死了 2.5 秒没人管会自己点。"
+    },
+    {
+      "id": "stop",
+      "title": "停下",
+      "requires": [
+        "input"
+      ],
+      "params": {},
+      "timeoutMs": 3000,
+      "risk": "read",
+      "sayHint": "好，我停",
+      "feedback": false
+    },
+    {
+      "id": "walkUntilBlocked",
+      "title": "一直往前走，直到走不动（撞墙/卡住会自动停）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "maxM": {
+          "type": "number",
+          "min": 1,
+          "max": 30,
+          "default": 12
+        },
+        "sprint": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "timeoutMs": 40000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "闭环：每 240ms 比一次画面，连续 3 次几乎不变 = 撞墙了，自动松手。比 walk 10 稳。"
+    },
+    {
+      "id": "digThrough",
+      "title": "对着准星挖，挖到没变化为止（挖穿/挖不动都会停）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "maxMs": {
+          "type": "number",
+          "min": 500,
+          "max": 15000,
+          "default": 8000
+        },
+        "boxFrac": {
+          "type": "number",
+          "min": 0.08,
+          "max": 0.4,
+          "default": 0.18
+        }
+      },
+      "timeoutMs": 25000,
+      "risk": "destroy",
+      "sayHint": null,
+      "note": "闭环：只看准星那一小块。不再变 = 挖穿了或者挖不动，自动停手。不同方块硬度差 10 倍，dig n 那种按固定秒数的写法不如它。"
+    },
+    {
+      "id": "chopNearest",
+      "title": "砍树/挖石头：找视野里最近的一簇目标，自己转身、走近、挖（含 stone 这类矿物）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "group": {
+          "type": "string",
+          "enum": [
+            "oak_tree",
+            "birch_tree",
+            "spruce_tree",
+            "jungle_tree",
+            "acacia_tree",
+            "dark_oak_tree",
+            "stone",
+            "coal_ore",
+            "iron_ore",
+            "deepslate"
+          ],
+          "default": "oak_tree"
+        },
+        "blocks": {
+          "type": "number",
+          "min": 1,
+          "max": 8,
+          "default": 4
+        }
+      },
+      "timeoutMs": 90000,
+      "risk": "destroy",
+      "sayHint": null,
+      "note": "group 填 oak_tree 砍树，填 stone 挖石头（需要手上拿着镐，先 equip）。"
+    },
+    {
+      "id": "pickupNear",
+      "title": "把脚边的掉落物捡起来（问服务端掉落物在哪、走过去、用背包确认）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "want": {
+          "type": "string",
+          "description": "期望进包的物品，如 oak_log（给了就用背包判断真捡到没有）"
+        },
+        "radius": {
+          "type": "number",
+          "min": 2,
+          "max": 24,
+          "default": 10
+        }
+      },
+      "timeoutMs": 20000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "掉落物是实体，方块表里没有、画面上又小又暗 —— 这个动作直接问服务端坐标再走过去。砍完树如果背包没涨，叫它一次。"
+    },
+    {
+      "id": "goTo",
+      "title": "走到视野里最近的某个东西跟前（自己转向、自己走，一路上不停）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "group": {
+          "type": "string",
+          "enum": [
+            "oak_tree",
+            "birch_tree",
+            "spruce_tree",
+            "jungle_tree",
+            "acacia_tree",
+            "dark_oak_tree",
+            "water",
+            "chest"
+          ],
+          "default": "oak_tree"
+        },
+        "standOff": {
+          "type": "number",
+          "min": 1,
+          "max": 8,
+          "default": 3
+        }
+      },
+      "timeoutMs": 60000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "闭环：视野真值给方位 → 边走边修方向（20Hz，全程不停）→ 停在 standOff 米外。撞墙会提前返回 blocked。想靠近树/水/箱子都用它，别用 turn+walk 拼。"
+    },
+    {
+      "id": "gotoLabel",
+      "title": "按小地图上的标号走过去（如 D7）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "label": {
+          "type": "string",
+          "maxLength": 4,
+          "default": "D7"
+        },
+        "pace": {
+          "type": "string",
+          "enum": [
+            "walk",
+            "run",
+            "sprint"
+          ],
+          "default": "walk"
+        }
+      },
+      "timeoutMs": 60000,
+      "risk": "move",
+      "sayHint": "我过去",
+      "note": "需要 --minimap（auto 或存档）才有地图；没地图会回 no_map。标号块每块 6 m，列 A..H、行 1..8。"
+    },
+    {
+      "id": "panorama",
+      "title": "原地转一圈，一次看清四周（哪边有什么东西、多远、几个）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "sectors": {
+          "type": "number",
+          "min": 4,
+          "max": 8,
+          "default": 4
+        }
+      },
+      "timeoutMs": 20000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "别用 turn 一格一格摸路（一次 0.65 秒 + 一次决策，开局转三四次就烧掉 15 秒）。代码转 4 次×90° 读真值回一句话；开局第一次 main 已经自动扫过。"
+    },
+    {
+      "id": "open_inventory",
+      "title": "打开背包（2×2 手搓格在里面；合成链从这里开始）",
+      "requires": [
+        "input"
+      ],
+      "params": {},
+      "timeoutMs": 8000,
+      "risk": "build",
+      "sayHint": null,
+      "note": "和玩家按 E 一样。开完要记得 close_screen，不然下一次点击会落到错的槽上。"
+    },
+    {
+      "id": "close_screen",
+      "title": "关掉当前界面",
+      "requires": [
+        "input"
+      ],
+      "params": {},
+      "timeoutMs": 6000,
+      "risk": "build",
+      "sayHint": null,
+      "note": "等价于按 E / Esc。"
+    },
+    {
+      "id": "inventory_click",
+      "title": "点背包/合成界面的某个槽（走 ClickSlot 包，不靠鼠标位置）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "slot": {
+          "type": "number",
+          "min": 0,
+          "max": 90,
+          "description": "槽号：玩家背包界面 0=合成结果、1~4=2×2 格、9~35=主背包、36~44=快捷栏"
+        },
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right"
+          ],
+          "default": "left"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "pickup",
+            "quick_move",
+            "swap",
+            "throw",
+            "quick_craft",
+            "pickup_all"
+          ],
+          "default": "pickup"
+        }
+      },
+      "timeoutMs": 8000,
+      "risk": "build",
+      "sayHint": null,
+      "note": "pickup=拿起/放下（分两次点就完成\"搬运\"）；quick_move=shift 点，整摞挪走。合成要用它：点原木→点合成格→shift 点结果格。"
+    },
+    {
+      "id": "hover_slot",
+      "title": "把指示器指到某个槽（不点）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "slot": {
+          "type": "number",
+          "min": 0,
+          "max": 90
+        }
+      },
+      "timeoutMs": 5000,
+      "risk": "read",
+      "sayHint": null,
+      "note": "调试/演示用。"
+    },
+    {
+      "id": "craft",
+      "title": "手搓合成（2×2）：木板 / 木棍 / 工作台（代码算槽位，不用你点格子）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "what": {
+          "type": "string",
+          "enum": [
+            "planks",
+            "stick",
+            "crafting_table"
+          ],
+          "default": "planks"
+        },
+        "wood": {
+          "type": "string",
+          "default": "oak"
+        },
+        "times": {
+          "type": "number",
+          "min": 1,
+          "max": 8,
+          "default": 1
+        }
+      },
+      "timeoutMs": 30000,
+      "risk": "build",
+      "sayHint": null,
+      "note": "槽位换算和点击顺序由代码负责，你只说做什么。做完会用背包真值确认。"
+    },
+    {
+      "id": "craftAtTable",
+      "title": "在工作台上合成（3×3）：木镐/木斧/木剑、石镐/石斧/石剑（自己放下工作台并打开）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "what": {
+          "type": "string",
+          "enum": [
+            "pickaxe",
+            "axe",
+            "sword",
+            "stone_pickaxe",
+            "stone_axe",
+            "stone_sword"
+          ],
+          "default": "pickaxe"
+        },
+        "wood": {
+          "type": "string",
+          "default": "oak"
+        }
+      },
+      "timeoutMs": 40000,
+      "risk": "build",
+      "sayHint": null,
+      "note": "需要背包里有 1 个工作台 + 原料。它会自己放到脚前、右键打开、摆料、取产物、关界面。"
+    },
+    {
+      "id": "handleThreat",
+      "title": "看到怪了：代码判断打还是跑（血/种类/距离/有没有武器），然后动手",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "radius": {
+          "type": "number",
+          "min": 4,
+          "max": 24,
+          "default": 12
+        },
+        "hits": {
+          "type": "number",
+          "min": 1,
+          "max": 8,
+          "default": 4
+        }
+      },
+      "timeoutMs": 40000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "打还是跑的决定由代码做（模型估不准距离）。苦力怕近、半血、三种怪、手上没家伙 ⇒ 跑；其余有武器就开打。"
+    }
+  ],
+  "goals": [
+    {
+      "id": "acquire",
+      "title": "拿到 N 个某物",
+      "params": {
+        "item": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "count": {
+          "type": "number",
+          "min": 1,
+          "max": 256,
+          "default": 8
+        }
+      },
+      "postcondition": "inventory.count(item) >= count",
+      "timeoutMs": 300000,
+      "note": "P0 只实现这一种。postcondition 是待实现的表达式 DSL，先只支持 inventory.count 一种谓词。"
+    },
+    {
+      "id": "follow_player",
+      "title": "跟着玩家（没有终点，靠 cancel 停）",
+      "params": {
+        "radius": {
+          "type": "number",
+          "min": 2,
+          "max": 8,
+          "default": 4
+        }
+      },
+      "postcondition": "distance(player) <= radius",
+      "timeoutMs": 600000,
+      "note": "持续型 Goal：后置条件在任意时刻成立即算成功，真正的结束靠 cancel/超时。"
+    }
+  ]
+}

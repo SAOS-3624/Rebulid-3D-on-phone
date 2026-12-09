@@ -1,0 +1,28 @@
+@echo off
+chcp 65001 >nul
+title PlayNow - record footage
+cd /d "%~dp0"
+
+rem Double-click this file to record footage. The UI lives in scripts\record-wizard.mjs.
+rem Keep this file ASCII-only and CRLF: cmd.exe mis-parses LF endings and mangles code pages.
+
+set "NODE=node"
+where node >nul 2>nul
+if not errorlevel 1 goto run
+
+rem Fallback: the Node that ships with the workbench
+set "NODE=C://Users//10437//.workbuddy//binaries//node//versions//22.22.2-6//node.exe"
+if exist "%NODE%" goto run
+
+echo.
+echo   [!] Node.js not found.
+echo.
+echo       Install Node.js first, or tell the AI: "node not in PATH".
+echo.
+pause
+exit /b 1
+
+:run
+"%NODE%" scripts\record-wizard.mjs
+echo.
+pause

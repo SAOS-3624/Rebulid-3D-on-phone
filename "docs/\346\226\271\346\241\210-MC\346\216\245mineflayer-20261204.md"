@@ -1,0 +1,158 @@
+# MC 专门接 mineflayer：除了寻路和打怪，还能接什么 —— 2026-12-04
+
+> 你的判断是对的，而且**成本比想象低很多**：驱动层已经写好了（`src/drivers/mineflayer/index.js` 683 行
+> + sidecar `drivers/mineflayer/child.mjs` 1498 行 + 17 个动作 + T4 执行器原语 `followPath/digAt/placeAt`），
+> 只差"选哪条路把它接到 `play-now` 上"。
+>
+> 结论三句话：
+> 1. **除了寻路、打怪，能接的还有很多，而且大多是"接了就必然更好"**（采集/合成/开箱/吃喝/穿装备/放方块/种地/钓鱼/睡觉/交易/读聊天）。
+> 2. **接不了的只有一类：画面**。mineflayer 不渲染，没有像素 —— 所以"看图决策"这条路在它身上不存在。
+> 3. 于是要先拍一个板：**MC 里还要不要给模型看图？**（见 §4，三个选项）
+
+---
+
+## 1. 真机实测（这台服、1.21.11、今天）
+
+探针：`drivers/mineflayer/probe-capabilities.mjs`（跑完可复现）。
+
+| 能力 | mineflayer 怎么干 | 实测 |
+|---|---|---|
+| 挖方块 | `bot.dig(block)` | ✅ 4.6 s（含走近），**掉落自动进包** |
+| 合成 | `bot.recipesFor()` + `bot.craft()` | ✅ 0.94 s，4 原木 → 8 木板 |
+| 开箱子 / 存取 | `bot.openContainer()` + `win.deposit()` | ✅ **21 ms** |
+| 打怪 | `bot.entities` + `bot.attack()` | ✅ 6 下打死 20 血僵尸（3.7 s） |
+| 放方块 / 搭桥 | `bot.placeBlock()` | ✅ 0.62 s |
+| 读周围 21×21×7 方块 | `bot.blockAt()`（本地缓存） | ✅ **3087 格 / 4~8 ms** |
+| 吃东西 | `bot.consume()` | ⚠️ API 有，但**满饱食度会拒绝**（"Food is full"）—— 行为正确，得先真饿 |
+| 协议直连 | `mineflayer@4.39` | ✅ 1.21.11 能连（spawn 438 ms） |
+
+对照我们现在（mcctp + RCON + region）：
+
+| | mineflayer | 我们 |
+|---|---|---|
+| 读局部方块 | 4~8 ms（3076 格） | 读 region **0.8~2 s**（36 区块，还同步阻塞事件循环） |
+| 采集合成开箱 | 一行 API | **根本没有**（mcctp 只有键鼠注入） |
+| 看背后/地下 | 有 | 没有（视锥+遮挡，只看眼前） |
+
+---
+
+## 2. 还能接什么（按"值不值"排）
+
+| 想做 | mineflayer | 现在有吗 | 值不值 |
+|---|---|---|---|
+| 采集（砍树/挖矿/收作物） | `dig` + 掉落自动进包（或 `collectblock` 插件） | 只有 `digThrough`（视觉判断挖没挖动） | ⭐⭐⭐ 直接替代 |
+| 合成 / 工作台 / 熔炉 | `craft` + `openContainer(工作台)` + `win.putInput` | 没有 | ⭐⭐⭐ |
+| 箱子/漏斗存取 | `openContainer` + `deposit/withdraw` | 没有 | ⭐⭐⭐ |
+| 吃喝/穿装备 | `consume` / `equip` | 没有 | ⭐⭐ |
+| 放方块/搭桥/垫脚 | `placeBlock` | 只有 `use`（对着准星，靠视觉） | ⭐⭐⭐ 寻路要搭桥就靠它 |
+| 种地 / 骨粉 | `placeBlock` + `activateBlock` | 没有 | ⭐ |
+| 钓鱼 | `bot.fish()` | 没有 | ⭐ |
+| 睡觉（跳过夜晚） | `bot.sleep(床)` | 没有 | ⭐ |
+| 和村民交易 | `bot.openVillager()` + `trade` | 没有 | ⭐ |
+| 读聊天 / 告示牌 / 容器内容 | `bot.on('chat')` / `blockAt(告示牌)` / `win.containerItems()` | 只能看图猜聊天框 | ⭐⭐ 文案类判断会准得多 |
+| 玩家名单 / 谁在线 | `bot.players` | 只能 RCON `list` | ⭐ |
+| **寻路** | `mineflayer-pathfinder`（A* + 20 Hz 闭环） | `walkToward`（只会直走，撞墙就停） | ⭐⭐⭐ |
+| **打怪** | `entities` + `attack`（认得出僵尸/苦力怕） | 纯视觉 YOLO + 双目测距（PASS 9/12） | ⭐⭐⭐ 但见 §3 |
+
+---
+
+## 3. 接不了的：只有"画面"，但它正好是现在的主线
+
+mineflayer **不渲染**，所以这些永远拿不到：
+
+1. **模型"看图决策"**：现在 prompt 里教的"读这张九宫格图、看血条、看准星对着什么"—— 全部作废。
+2. **屏幕上的字**：死亡界面、服务器菜单、成就在左上角弹的那一行（`chat` 能替代一部分）。
+3. **外观判断**：这块是圆石还是石砖、怪手里拿没拿东西 —— 不过 `blockAt().name` / `entities[].equipment`
+   反而比看图更准，**这条不算损失**。
+4. **迁移到现实的能力**：一点都没有。现实世界没有协议包。
+
+所以"MC 走 mineflayer"和"给小车做视觉"确实是**两个项目**，共用的只有
+**决策层（LLM）、规划层（planner）、评测层（probe-play 的判据）**，不共用感知层。
+
+> 顺带一个好消息：**打怪也能退休**。mineflayer 的 `bot.entities` 自带 `name`（zombie/creeper），
+> 认怪不需要 YOLO；距离也是精确值，不需要双目测距。`space3d` 那套纯视觉打怪
+> **只在"小车"上用**，MC 里可以直接换成 `entities + attack`。
+
+---
+
+## 4. 必须先拍板的一件事：MC 里还给不给模型看图？
+
+这决定迁移的形状，三条路：
+
+### A. 双连接（**推荐**）
+```
+AI 客户端（渲染 + 抓帧）── 图 + 视野真值 ──▶ LLM 决策（语义）
+mineflayer bot（同服另一个账号）──── 执行 ──▶ 走/挖/搭/打
+                              ▲
+                  planner（A*）算路径，20 Hz 执行
+```
+- 好处：图还在，演示性/可解释性还在；执行层拿到精确几何，流畅度立刻上一个台阶。
+- 代价：两个账号、两条连接要同步（谁在哪、别互相撞）。**同一个账号不能既当客户端又当 bot**。
+
+### B. 纯 mineflayer（模型看"状态文本"）
+- 把 bot 的状态压成一句话：`你在 (12.5,64,-3.2)，朝南，脚下草方块，左边 4.3 m 有僵尸，背包 3 个木板`。
+- 好处：没有画面延迟，链路最短，判据可以全部精确断言。
+- 代价：**"看图"整套 prompt / 观测 / 判据要重写**，也演示不了"AI 在玩 MC"这个卖点。
+
+### C. 只换执行层（最小改动，先跑通）
+`node apps/mc-now/main.mjs --driver mineflayer ...`，其余不动。`walkToward/goTo/chopNearest` 里
+"读 RCON / 读 region"的地方先原样保留（bot 也能被 RCON 读到，因为它在同一个服里）。
+- 好处：一天量级就能跑起来，先看数字变多少。
+- 代价：视觉链路还在，只是执行更准了。
+
+**建议顺序：C（先量收益）→ A（保留画面）→ 真不需要画面了再谈 B。**
+
+---
+
+## 5. 分步落地（每步都有验收）
+
+| 阶段 | 做什么 | 验收 |
+|---|---|---|
+| P0 ✅ | 驱动 + sidecar + 17 动作 + `followPath/digAt/placeAt` | 已有，`drivers/mineflayer/selftest.mjs` |
+| **P1 ✅（今天做了）** | `walkToward` 检测到驱动有 `goto` 就交给 pathfinder；补 `pose`/`face` | **实测：同一个 `walkToward({toX,toZ,stopBefore:3})` → `via:"goto"`，6 米 912 ms 到位** |
+| P2 | "看"换成"查"：`goTo/chopNearest` 里的 visible → `bot.findBlock`；`chop/digThrough` 的 `digHold` → `digAt` | `chopNearest` 端到端 < 3 s（现在 8~16 s） |
+| P3 | 打开 4 个只有 mineflayer 能做的动作：`follow / come / goto / mine` | 目录里 "requires world" 那四个能选、能跑 |
+| P4 | 打怪迁到 MC：`entities + attack`；视觉打怪只留小车 | 打死一只僵尸 < 5 s，掉血 0 |
+
+### P1 顺手挖出来的三个坑（都已在代码里修掉）
+
+1. **`walkToward` 在 mineflayer 上原本寸步难行**：它靠 `pose` 读朝向修方向，
+   而 mineflayer 驱动没有 `pose` ⇒ 直接 `no_pose`。现在改成"先试 `goto`（pathfinder），
+   驱动不认识再退回手搓循环"。
+2. **🔴 yaw 口径不同**：mineflayer 的 `entity.yaw` 和 MC 的 `Rotation` **不是一个口径**，实测
+   `turn +90` 时 mineflayer 报 270°、RCON 报 −90°。四个数据点拟合出 **`RCON = 180 − mineflayer`**
+   （pitch 取负）。不换算的话，`aimAt` 会把准星压到**反方向**——又是一次"砍空气"。
+3. **结果字段被吞了两道**：sidecar 的 `replyOk` 只带 `detail`，主包 `run()` 也只挑 `detail`，
+   于是 `pose` 回的 `{yaw,pitch}` 上层拿到的是 `undefined`，`syncPose()` 还"校验通过"。
+   现在两道都透传。
+
+每步都用现成的 `tools/probe-play.mjs` 判（判据不用改，`flow` 会自己把流畅度显出来）。
+
+---
+
+## 6. 风险与常见坑
+
+1. **服务器类型**：离线服随便连；正版服的 `auth: 'microsoft'` 要授权；**Hypixel 这类反作弊服会踢**
+   （协议指纹能认出来）。我们自己的服无所谓。
+2. **版本绑定**：`minecraft-protocol` 跟 MC 版本，1.21.11 现在实测能连；升级 MC 要跟着换。
+3. **本地物理是仿真的**：`mineflayer` 自己跑一份 `prismarine-physics`，被击退、坐船、粘液块这类
+   会和服务端有偏差 —— **位置以服务端包为准**，别拿本地预测当真相。
+4. **每 tick 只能发一次动作**（20 Hz），攻击 0.6 s 冷却，连点无效。
+5. **sidecar 是独立进程**（stdio JSON 行）：主包**不能**直接 `import mineflayer`（主包要零依赖），
+   所有调用都走 `src/drivers/mineflayer/index.js`。
+6. **两个连接要分工**：客户端负责"看"，bot 负责"做"；同一账号不能同时用（会被顶下线）。
+
+---
+
+## 7. 复现
+
+```bash
+# 起服务端（无头）
+cd /d/Minecraft/server && java -jar server.jar nogui
+
+# 能力清单
+cd drivers/mineflayer && node probe-capabilities.mjs
+
+# 数据率/延迟
+cd drivers/mineflayer && node probe-perf.mjs
+```

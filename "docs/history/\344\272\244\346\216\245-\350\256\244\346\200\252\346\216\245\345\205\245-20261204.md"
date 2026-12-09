@@ -1,0 +1,219 @@
+# 交接：把「认怪模型」接进战斗（2026-12-04 凌晨 01:20）
+
+> 上一份：`交接-纯视觉打怪-v2-20261203夜.md`（PASS 2/6、打死 2/6）。
+> 这份只讲**接下来三件具体的事**，每件都写清楚"改哪里、怎么验、坑在哪"。
+
+---
+
+## 0. 30 秒版
+
+```
+已经做完：一个能认 71 种 MC 生物的检测器（留出场景召回 94.8%、单帧 15 ms）
+还没做（就是下面三件）：
+  ① 接进战斗闭环 —— 用它的框替掉"差分质心"          ← 最值钱，先做这个
+  ② 补"会动的"生物样本 —— 现在训练集全是 NoAI 静止的
+  ③ 补 slime / endermite / allay 三只没采到的小体型
+```
+
+**别急着改阈值。** 上一轮 30 次实验已经证明：斗争的不是参数，是"没有身份"。
+现在身份有了，要用起来。
+
+---
+
+## 1. 资产清单（都在 `D:/deepseek/3-Life/dsh-play-now/`）
+
+| 路径 | 是什么 | 备注 |
+|---|---|---|
+| `space3d/runs/mobs/mobs-v1/weights/best.onnx` | **认怪模型**（10.7 MB，71 类） | 接战斗用这个 |
+| `space3d/runs/mobs/mobs-v1/weights/best.pt` | 同一个模型的 PyTorch 版 | 继续训练/评测用 |
+| `space3d/runs/mobs/mobs-v1/weights/names.json` | 71 个类名（下标 = 类号） | worker 自动找同目录 |
+| `space3d/tools/mob_worker.py` | **常驻推理侧车**（行 JSON） | 已实现 NMS |
+| `space3d/tools/collect-mob-frames.mjs` | 采集 + **自动标注** | `--verify N` 会把框画到图上 |
+| `space3d/tools/split-dataset.mjs` | 按场景切 train/val | |
+| `space3d/tools/train-mobs.py` | 训练 + 导出 ONNX | |
+| `space3d/tools/eval-mobs.py` | 按距离算召回 | 不看 mAP |
+| `space3d/tools/yolo_probe.py` | 通用 ONNX 探针（打前 5 检测 + 耗时） | 排查"模型到底看没看见"用 |
+| `space3d/datasets/mobs-v1/` | 1032 帧 / 7404 标签 / 71 类 | `data.yaml` 在里面 |
+| `docs/history/认怪模型-20261204.md` | 这套东西的完整说明 | 先读它 |
+| `space3d/datasets/_old-mobs-v1/` | 第一版采集的废数据 | 可删（被安全闸挡着，需要人确认） |
+
+---
+
+## 2. 环境（照抄就能跑）
+
+```bash
+# python（注意不是系统 python，也不是 ocr 那个）
+PY="D:/asr-local/.venv/Scripts/python.exe"
+# torch 2.14.1+cu126 / cuda True / RTX 4060 8G
+# ultralytics 8.4.226 / onnxruntime 1.31.1 / torchvision 0.29.1+cu126
+$PY -c "import torch,ultralytics;print(torch.cuda.is_available(), ultralytics.__version__)"
+
+# node
+NODE="C:/Users/10437/.workbuddy/binaries/node/versions/22.22.2-6/node.exe"
+
+# 环境必须齐：MC 服务端（RCON :25575 / dsh-play-now-2026）+ AI 客户端（pid 在 D:/Minecraft/.ai/ai.pid）
+# 客户端窗口**不能被最小化**（否则抓帧 0×0，脚本会悄悄降级成 690 ms/帧）：
+$NODE -e "import('./src/shot.js').then(m=>console.log(m.reparkClient()))"
+```
+
+**服务端 / 客户端怎么起**（两个都要在，缺一个什么也跑不了）：
+
+```bash
+# 1) MC 服务端（java21 专用，别的版本起不来）
+cd /d/Minecraft/server
+"C:/Users/10437/AppData/Roaming/.hmcl/java/windows-x86_64/mojang-java-runtime-delta/bin/java.exe" \
+  -Xms2G -Xmx4G -jar server.jar nogui
+
+# 2) AI 客户端
+cd /d/deepseek/3-Life/dsh-play-now
+$NODE tools/launch-ai.mjs --mc auto
+```
+
+自检三条（都应通过再动手）：
+
+```bash
+# RCON 通、AI 在线
+$NODE -e "import('./src/rcon.js').then(async({connectRcon})=>{const r=await connectRcon({port:25575,password:'dsh-play-now-2026'});console.log((await r.cmd('list')).trim());r.close();process.exit(0)})"
+# 抓帧通（要 1495×703）
+"D:/ocr-local/.venv/Scripts/python.exe" tools/capture.py grab --pid $(cat D:/Minecraft/.ai/ai.pid) --out D:/deepseek/3-Life/dsh-play-now/.workbuddy/t.ppm --backend window
+# 模型能推理
+$PY space3d/tools/mob_worker.py --model space3d/runs/mobs/mobs-v1/weights/best.onnx \
+    --selftest space3d/datasets/mobs-v1/images/s5-00800.png
+```
+
+---
+
+## 3. 任务 ①：接进战斗闭环（先做这个）
+
+### 3.1 要解决的三件事，一句话一件
+
+| 老毛病 | 用模型之后 |
+|---|---|
+| 锁到树/墙（6 次里 2 次） | 没有框就没有目标 —— 树不会长成 71 类里任何一个 |
+| 首次锁定慢（8 m 要 2~4 s，怪已冲到 2 m） | 检测**不需要目标动**，8 m 外一帧就锁（88.7%） |
+| 贴脸糊成一片（方位只能夹 ±25°） | 贴脸召回 98.1%，直接用框中心 |
+
+### 3.2 具体怎么接（改动点很小）
+
+**新增 `space3d/mc/detect-mob.mjs`**：包装侧车。
+- spawn `mob_worker.py`（长活，别每帧重启 —— 模型加载 1~3 s）
+- 每帧：把 `grabFrame()` 的 RGB 写成 PPM（`P6`，比 PNG 少一次编解码），发一行 JSON，读一行 JSON
+- 对外只暴露 `detectMob(frame) → [{cls, name, conf, x0,y0,x1,y1}]`
+
+**在 `space3d/tools/vision-combat.mjs` 里接**（加 `--model <onnx>` 开关，默认关，方便 A/B）：
+
+```js
+// 有模型就先问模型；问不到再退回原来的差分
+const mobs = await detectMob(f);
+if (mobs.length) {
+  const m = 选一个（最近的 / 面积最大的 / 分数最高的）
+  bearingDeg = wrap180(yawBook.yaw + bearingOffsetDeg((m.x0+m.x1)/2, W, FX));
+  rangeM     = HITBOX[m.cls].h * FX / (m.y1 - m.y0);   // ← 关键，见下
+  seedTracker(框 + 帧);                                  // 模板直接从这个框裁
+  return { bearingDeg, rangeM };
+}
+```
+
+### 3.3 🔴 距离用**框高 + 类别高度**，不要再用差分宽度
+
+已知类别 ⇒ 知道它的真实身高（`minecraft-data` 里有，`mcData.entitiesByName[name].height`）：
+
+```
+d = h_m · fy / h_px      （僵尸 h=1.95、fy=502；3 m 时 h_px≈326）
+```
+
+比上一轮那个"差分团宽度 1.0 m"的经验值**有物理依据**，而且模型给的框是贴着碰撞箱的
+（训练标签就是投影出来的精确框），不是"新旧轮廓之间的拖影"。
+
+⚠️ 但**别用 `BODY_W` 那套宽度公式**去套模型的框 —— 那是给差分团校准的（拖影让它天然宽 1.6 倍），
+套到精确框上会系统性**偏远 60%**。
+
+### 3.4 验收（三条，缺一不可）
+
+```bash
+# 1) 玩法判据不变：打死 + ≤20 s + 掉血 <8
+$NODE space3d/tools/vision-combat.mjs --dist 8 --max 25 --model space3d/runs/mobs/mobs-v1/weights/best.onnx
+# 2) 连跑 10~20 次对比基线（现在基线是 2/6）
+$NODE space3d/tools/batch-summary.mjs
+# 3) 新增两个指标（自己加进 report.json）：
+#    锁定耗时 = 第一次 detect 到第一次 attack 的秒数（目标 <3 s）
+#    假目标次数 = 攻击时真值距离 > 5 m 的次数（目标 0）
+```
+
+**判定"是不是真的好了"**：不看 PASS 率单点，看**锁定耗时**和**假目标次数** —— 这两个是模型直接改善的。
+PASS 率还受挥击时机、走位影响，那是下一层的事。
+
+### 3.5 坑
+
+- 侧车要**长活**。每帧重启 = 每帧多付 2 s。
+- 帧要写 **PPM**，别写 PNG（多一次编解码，且 Node 端没有原生 PNG 编码器 —— 采集器里那 40 行是自写的）。
+- worker 的 `detect` 返回的是**原图像素坐标**（已把 letterbox 反算回去），直接用。
+- **NMS 必须自己做**：导出的 ONNX 不带 NMS。而且 YOLO 输出是 `cx,cy,w,h`，
+  按 `x0,y0,x1,y1` 算 IoU 会得到垃圾（这个坑今晚踩过，`mob_worker.py` 里已修）。
+- 模型偶尔会把「远处的僵尸」和「近处的尸壳」都框出来 —— 选目标时要按**真值距离**（也就是框高）排序，别只按分数。
+
+---
+
+## 4. 任务 ②：补"会动的"样本
+
+### 为什么
+
+现在训练集全是 `NoAI:1b` 冻住的怪。**走路/挥臂的动画形态模型没见过**。
+理论上检测不受影响（检测的是整体形状+配色），但 8 m 以上掉到 88.7% 很可能与此有关。
+
+### 怎么做（不用改代码，改 NBT 就行）
+
+`collect-mob-frames.mjs` 里 `placeBatch()` 的 NBT 去掉 `NoAI:1b`，同时在 AI 和怪之间砌一道**玻璃墙**
+（怪会朝 AI 走，走到墙边仍会播放走路动画，但打不到人）：
+
+```js
+// 摆完怪之后
+await rc(`fill ${x0} 100 ${zWall} ${x1} 102 ${zWall} minecraft:glass`);
+```
+
+再给 AI 挂 `resistance 5`（已经有）兜底。
+
+**验收**：重训一版（`--name mobs-v2`），用 `eval-mobs.py` 对比 v1 的 8 m 以上召回（88.7%）。
+
+---
+
+## 5. 任务 ③：补三只没采到的小体型
+
+| 生物 | 尺寸 | 为什么没采到 |
+|---|---|---|
+| `slime` | 0.52×0.52（`Size:2b` 时 1.04） | 槽位被前面的大怪挡住；而且**投影用的是基准 0.52，不是 Size 之后的尺寸** |
+| `endermite` | 0.4×0.3 | 太小，`min-h 28 px` 在 2.2 m 之外被过滤 |
+| `allay` | 0.35×0.6 | 同上（还会飞，`NoGravity` 之后贴在 y=100 可能被地面挡住一半） |
+
+改法：
+1. `SLOTS` 里给这三只**单独指定近距离槽位**（1.5~2 m），别用默认扇面
+2. `hitboxOf()` 对 slime/magma_cube 按 `Size` 缩放：`w * size, h * size`
+3. 单独跑一遍：`--only slime,endermite,allay --batch 3 --views 12`
+
+**验收**：`split-dataset.mjs` 的"类别覆盖"变成 71/71，重训后混淆矩阵里这三行不再是空的。
+
+---
+
+## 6. 这一轮踩过的坑（别再踩）
+
+| 坑 | 现象 | 解法 |
+|---|---|---|
+| GitHub 直连不通 | `yolo11n.pt` 下载卡死 | 走 `https://hf-mirror.com/Ultralytics/YOLO11/resolve/main/yolo11n.pt` |
+| pip 装 CUDA torch | `torch==2.14.1` 已满足（CPU 版），不会换 | `--force-reinstall --no-deps torch==2.14.1+cu126`；cu124 只有 2.6.0 |
+| `f.buf[3.5]` | 画框时一个框都不显示 | TypedArray 非整数下标是**静默 no-op**，必须 `Math.round` |
+| ONNX 重复框 | 同一个 wither_skeleton 出 3 个 | 自己写 NMS；YOLO 输出 `cx,cy,w,h` 不是 xyxy |
+| 训练产物路径 | 变成 `runs/detect/space3d/runs/mobs/...` | `--project` 传**绝对路径** |
+| 采集器覆盖同名帧 | 第二次采集把第一次的帧盖掉 | 用 `tag`（负样本是 `s0n-`），或换 `--out` |
+| 安全闸拦批量删除 | `rm -rf` 被拒 | 移到 `_old-*` 别删 |
+
+---
+
+## 7. 判断标准（别自欺）
+
+```
+✅ 可以说好：锁定耗时从 2~4 s 降到 <1 s；假目标次数 0；8 m 外一帧锁住
+❌ 不能说好：只跑 3 次就"感觉快了"；只看 PASS 率不看失败原因
+🔴 必须诚实：如果 20 次跑下来 PASS 率没变，就写"没变" —— 上一轮已经因为把"变快"说成"变好"被质疑过一次
+```
+
+**最终判据还是那一条**：`打死 + ≤20 s + 掉血 <8`，连跑 20 次。

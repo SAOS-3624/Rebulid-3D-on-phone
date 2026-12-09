@@ -1,0 +1,169 @@
+{
+  "scene": "desktop",
+  "title": "任意游戏 / 桌面（只有键鼠，看不到世界）",
+  "driver": "keyboard",
+  "note": "capabilities 只有 input —— 所以 goto/mine 这类需要世界模型的动作不在这里，LLM 也看不到。这就是'换游戏只换目录'的意思。",
+  "actions": [
+    {
+      "id": "key_press",
+      "title": "按一下键",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "key": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "times": {
+          "type": "number",
+          "min": 1,
+          "max": 20,
+          "default": 1
+        }
+      },
+      "timeoutMs": 5000,
+      "risk": "move",
+      "sayHint": null
+    },
+    {
+      "id": "key_hold",
+      "title": "按住一个键一段时间",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "key": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "ms": {
+          "type": "number",
+          "min": 30,
+          "max": 10000,
+          "default": 500
+        }
+      },
+      "timeoutMs": 15000,
+      "risk": "move",
+      "sayHint": null
+    },
+    {
+      "id": "click",
+      "title": "点一下鼠标",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ],
+          "default": "left"
+        },
+        "times": {
+          "type": "number",
+          "min": 1,
+          "max": 10,
+          "default": 1
+        }
+      },
+      "timeoutMs": 5000,
+      "risk": "move",
+      "sayHint": null
+    },
+    {
+      "id": "move_mouse",
+      "title": "移动鼠标（相对位移）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "dx": {
+          "type": "number",
+          "min": -2000,
+          "max": 2000
+        },
+        "dy": {
+          "type": "number",
+          "min": -2000,
+          "max": 2000
+        }
+      },
+      "timeoutMs": 3000,
+      "risk": "move",
+      "sayHint": null
+    },
+    {
+      "id": "type_text",
+      "title": "输入一段文本",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "text": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "timeoutMs": 15000,
+      "risk": "move",
+      "sayHint": null
+    },
+    {
+      "id": "combo",
+      "title": "按一个组合键",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "keys": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "timeoutMs": 5000,
+      "risk": "move",
+      "sayHint": null,
+      "note": "写法 ctrl+shift+esc，最多 3 个修饰键 + 1 个主键。按住顺序：修饰键先下、主键最后，松开逆序。"
+    },
+    {
+      "id": "macro_sequence",
+      "title": "按顺序跑一串按键（模板）",
+      "requires": [
+        "input"
+      ],
+      "params": {
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "repeat": {
+          "type": "number",
+          "min": 1,
+          "max": 20,
+          "default": 1
+        }
+      },
+      "timeoutMs": 60000,
+      "risk": "move",
+      "sayHint": null
+    },
+    {
+      "id": "stop",
+      "title": "松手 / 停止当前宏",
+      "requires": [
+        "input"
+      ],
+      "params": {},
+      "timeoutMs": 3000,
+      "risk": "read",
+      "sayHint": "好，我停",
+      "note": "释放所有按住的键。键鼠驱动没有这个动作会卡住不放（按住 W 永不松手）。",
+      "feedback": false
+    }
+  ]
+}

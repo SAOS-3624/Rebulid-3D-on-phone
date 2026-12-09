@@ -1,0 +1,102 @@
+# 现在的架构（2026-12-02 重构后）
+
+> 一句话：**一条五段的流水线，每段一个文件；算法在库里，编排在 `pipeline.mjs`，
+> 开关在 `args.mjs`，其余地方不许出现算法和开关。**
+
+这次重构的唯一验收标准是 **`stats.json` 的确定性字段逐位不变**。
+不是"差不多"、不是"误差范围内" —— 逐位。所以下面每条改动都附了"数字变了没有"。
+
+---
+## 1. 数据流
+
+```
+data/<scene>/
+  meta.json  world.json  depth/*.u16.z  gray/*.u8.z  rgb/*.png
+        │
+        ▼  dataset.loadScene()                    ← 唯一知道磁盘格式的地方
+   scene { w h f cx cy, frames[], gt, depth(id), gray(id), views() }
+        │
+        ├── 位姿脏化（可选）：mc/pose.wrapScenePoses → pipe
+        │      🔴 融合用 pipe，**评测一律用干净 scene**（见 §4）
+        ▼
+   steps/front.mjs  makeFront(scene, pipe, opts)
+        │   gt  → 真值深度（halfDepth / edgeMask / 动态掩膜）
+        │   sgm → 立体匹配（长短双基线 / 共识检验 / 纹理掩膜 / 按几何对去重）
+        ▼
+   observation { depth, w, h, cam, mask, conf, wScale, baseline, valid, agreeMap }
+        │         ← 下游只认这个形状，不关心深度从哪来
+        ▼
+   steps/fuse.mjs  makeFuser({tsdf, occ, opts})   ← 全仓唯一的 tsdf.integrate 调用点
+        │   feed(fd)           边算边融（默认，内存不涨）
+        │   seedPass → fullPass 两趟：草图筛全量（--twopass）
+        │   occPass()          三态栅格（和 TSDF 平行，吃同一批深度）
+        ▼
+   steps/map.mjs  surface() → 网格     walkPlan() → 走行图 + A*
+        │
+        ├─→ steps/eval.mjs    accuracy / 覆盖 / 三态精度 / 位姿对齐   ← --eval 0 整层跳过
+        └─→ steps/shots.mjs   orbit / frame / err / miss / plan / spin
+        ▼
+   out/<scene>-<tag>/stats.json + *.png
+```
+## 2. 分层（四层，别混）
+| 层 | 文件 | 允许有什么 | 不许有什么 |
+|---|---|---|---|
+| **库** | `tsdf.js` `surface.js` `walkmap.js` `occupancy.js` `measure.mjs` `depthsrc.mjs` `sgm-extra.mjs` `rectify.mjs` `render.mjs` `png*.mjs` `dataset.mjs` `gt.js` `mc/*` | 算法、数据结构、数值口径 | 读 `process.argv`、写 `stats.json`、`console.log` 进度 |
+| **步骤** | `steps/front.mjs` `steps/fuse.mjs` `steps/map.mjs` `steps/eval.mjs` `steps/shots.mjs` | 把库串成一段、决定这段的开关组合 | 新的算法、跨段的状态 |
+| **编排** | `pipeline.mjs` `run(scene, opts) → stats` + 写 `stats.json` | 顺序、计时、错误兜底、stats 形状 | 算法、开关默认值 |
+| **CLI** | `tools/step1.mjs`（+ `tools/args.mjs`） | 解析参数、逐场景循环、**打印汇总** | 任何计算 |
+
+判据：
+- 想加一个开关 → 只改 `tools/args.mjs`（原来要改 5 处）
+- 想加一种深度来源（硬件深度、单目深度） → 只加 `steps/front.mjs` 的一个分支
+- 想加一个指标 → 只改 `steps/eval.mjs` + stats 那一段
+- 想看一条新命令 → 只改 `tools/step1.mjs` 的注释
+## 3. 三条通路共用一套原语
+| 配置 | 前端产出 | 融合路径 |
+|---|---|---|
+| `--depth gt` | 每视角 1 张真值深度 | `feed()` × N |
+| `--depth sgm` | 每视角 2 张（长短基线；有 `--allpairs` 再加最多 4 张，**但只算 3 次匹配**） | `feed()` × N |
+| `--depth sgm --twopass 1` | 同上（必须先 `--consensus 1`） | 先全收 → `seedPass()` 建草图 → `fullPass()` 用草图筛全量 |
+
+"5 个 `integrate` 调用点合成 1 个"是这次结构上最值钱的一件事：
+原来 immediate / pending / 草图 / 全量 / 最终各写一遍参数，**加一个参数要改 5 处，
+漏一处不报错**（历史上真的踩过）。
+## 4. 三条不变式（改代码前先读）
+1. **融合用脏位姿，评测用干净位姿。**
+   `visibleSamples` 问的是"真实上哪些表面被看到过" —— 那是数据集的属性。
+   拿脏位姿去算，等于让评测跟着一起犯错。
+2. **只有 `process.cpuUsage` 能下性能结论。**
+   墙钟会被后台程序带偏（同一配置实测跑过 44 s 和 74 s）。
+   `steps/front.mjs` 里的 `sgmMsPerFrame` 仍然是墙钟口径（历史字段），别拿它跨机器比。
+3. **覆盖率必须配 P90 一起报，还得看真值上限。**
+   今天所有"提升"几乎都是拿 P90 换的；达成率的分母错过一次（旧"68~81%"作废）。
+## 5. 这次动了什么，各值多少
+| 改动 | 收益 | 数字 |
+|---|---|---|
+| `integrate` 走格子上界修成相对起点（原 `Z+μ` 当相对上界 → 每根光线空走 ~100 格） | 融合 **2.01×** | 逐位一致（20 帧 sdf/wht 全等） |
+| `_carve` 整块跳过未分配块 | 侵蚀 1.28× | 逐位一致 |
+| SGM 前端按几何对去重（正反方向逐位相同） | 前端 **1.98×** | 逐位一致（feed 照旧两份） |
+| `--eval 0`（验收与产品分家） | 省 3.2 s/次 | — |
+| `timing.sgm` 改 **CPU** 口径 + `tools/regress.mjs` | 耗时拆分终于能加回 `cpu`；"逐位一致"变成可执行的命令 | — |
+| 缓冲复用 | **只值 3%**，没做 | — |
+| `mbs.mjs` `xcheck.mjs` `probe-mbs.mjs` → `attic/` | 少 400 行活代码 | — |
+
+`natopen` 373 一次跑（gt 深度，同一台机器，表面/占位耗时逐位相同 = 机器状态可比）：
+| | 改前 | 改后 |
+|---|---|---|
+| 融合 | 5.23 s | **2.60 s** |
+| 表面 | 0.60 s | 0.60 s |
+| 占位 | 0.23 s | 0.22 s |
+| 验收 | 3.7 s（混在"其余"里） | 3.15 s，**`--eval 0` 可整段跳过** |
+| CPU 总计 | 9.8 s | **7.4 s** / **4.1 s**（`--eval 0`） |
+## 6. 下一步该往哪走（性能已经不是瓶颈的地方）
+1. **不要再在融合/缓冲上花时间**：`integrate` 现在是 20 次迭代/光线，等于带内体素数，
+   理论下限就在那儿。想再快只能加体素尺寸或降分辨率。
+2. **前端的钱只有三处**：去重（已做）、降 `dmax`（= 抬 `minz`）、换实现
+   （WASM SIMD / 原生，手机线的事，见交接 §5）。
+3. 回到功能。**地面平面先验已经试过且否掉了**（`docs/地面平面先验-20261202.md`）：
+   平面本身没问题，坏在"没法知道哪些像素在那个面上"。下一步是**认地面**
+   （语义 mask / 学习式前端），不是拿平面去猜。别再重做一遍。
+4. 长轨迹回环（`重建地基-20261202.md` §2.4）—— 要先做尺子（≥100 帧连续轨迹）。
+5. `walkmap.js` 还是全量重扫，没有增量 —— 真机在线跑要补。
+   真要分层时，`attic/planeprior.mjs::estimateLevelsFromTsdf` 能直接从图里读出台阶水位（毫米级）。

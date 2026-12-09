@@ -1,0 +1,5 @@
+[
+  { "act": "right", "args": { "sec": 4.0 } },
+  { "act": "run-jump", "args": { "sec": 0.9 } },
+  { "act": "right", "args": { "sec": 4.5 } }
+]

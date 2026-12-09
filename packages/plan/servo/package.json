@@ -1,0 +1,14 @@
+{
+  "name": "@dsh/servo",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "内环伺服：只吃 AgentState、只吐 Command。不 await、不读网络、不做语义 —— 它一卡整条控制链就卡。",
+  "exports": {
+    ".": "./servo.mjs",
+    "./agent-state": "./agent-state.mjs",
+    "./safety": "./safety.mjs",
+    "./act-discrete": "./act-discrete.mjs",
+    "./combat": "./combat.mjs"
+  }
+}

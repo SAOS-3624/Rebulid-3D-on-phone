@@ -1,0 +1,25 @@
+@echo off
+chcp 65001 >nul
+title PlayNow - sound test
+cd /d "%~dp0"
+
+rem Double-click to check whether the wake-up chime can actually be heard.
+rem Keep this file ASCII-only and CRLF: cmd.exe mis-parses LF endings.
+
+set "NODE=node"
+where node >nul 2>nul
+if not errorlevel 1 goto run
+
+set "NODE=C://Users//10437//.workbuddy//binaries//node//versions//22.22.2-6//node.exe"
+if exist "%NODE%" goto run
+
+echo.
+echo   [!] Node.js not found.
+echo.
+pause
+exit /b 1
+
+:run
+"%NODE%" apps\mc-now\main.mjs --beep-test
+echo.
+pause

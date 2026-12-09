@@ -1,0 +1,344 @@
+# 交接：三个项目怎么分（2026-12-04 收官）
+
+> 给下一个会话的**唯一入口文档**。看完这一篇就能开工，不用翻今天的聊天记录。
+>
+> 现状指纹：仓库 `D:\deepseek\3-Life\dsh-play-now`，HEAD `3bffecc`，
+> **单测 738 全绿**（`node --test --test-timeout=60000`，50 个测试文件），
+> `git status` 里只有 `space3d/planner.mjs` 是被别人改过没提交的（**别动它**）。
+
+---
+
+## 0. 三十秒读懂
+
+**这摊子是什么**：一个"**只靠画面就能在陌生空间里行动**"的引擎 ——
+纯视觉重建空间 + 决策 + 动作。差异化不在"能玩游戏"，在**"不读内存、不接协议也能行动"**，
+所以它能进现实（小车），也能接任何游戏，而 MC 只是第一个练习场。
+
+**优先级（老板定的，别再倒过来）**：
+
+```
+① 视觉重建 → 现实小车（延迟低、开销小）   ← 唯一差异化
+② 同一套视觉接进大部分游戏（不必是 MC）   ← 迁移性
+③ MC 只用来测试 + 展示                   ← 评测台
+```
+
+**今天的实际教训**：一整天有 80% 的时间花在 ③ 上（因为它的坑最显眼、反馈最快）。
+**下一个会话必须刻意压住这个倾向** —— 新需求先问"这块属于哪个项目"，能落 ① 就别落 ③。
+
+---
+
+## 1. 三个项目
+
+### 项目 ① `vision-robot` —— 视觉空间 + 现实落地（最高优先级）
+
+| | |
+|---|---|
+| **目标** | 给它画面，它知道"我在哪、周围什么形状、能不能过"，并且能在真实底盘上走完一条路线 |
+| **输入** | RGB 帧（双目 / 单目+运动） |
+| **输出** | 位姿、深度、局部地图、可通行性 → 速度指令/机械臂动作 |
+| **包含** | 视觉内核（几何）+ 语义（认物/认怪/测距）+ 内环伺服 + 底盘执行 |
+| **现在有什么** | 深度 P90 1~3 cm；VO+PGO 回环漂移 6.53→0.108 m；`mcroom5` 5.39 vs 真值 5.41 m；寻路 T0~T6；认怪 PASS 9/12；伺服周期 p50 31 / p95 47 ms；差速底盘 `robot/real/actions.mjs` |
+| **验收** | ① 单帧 ≤ 30 ms（CPU）② 一条有门槛/有障碍的室内路线走完、不撞、不掉 ③ 换个场景数字还站得住（不许挑场景） |
+| 🔴 **硬瓶颈** | **语义（YOLO，CPU，imgsz 640）180~230 ms/帧**。几何快、语义慢，**两件事要分开定指标**；小车上只能"语义 5 Hz + 几何 30 Hz" |
+| **首个任务** | 见 §4.1 |
+
+### 项目 ② `play-now` —— 任意游戏接入（迁移性）
+
+| | |
+|---|---|
+| **目标** | **只靠画面**接进任何游戏；小脑是**预设脚本**（不是通用 AI） |
+| **输入** | 任意游戏的画面 |
+| **输出** | 键鼠脚本动作 + "这关过没过" |
+| **包含** | `GameAdapter` 接口、每个游戏一个 `games/<id>/adapter.mjs`、通用栈（抓帧/管线/出图/LLM 大脑） |
+| **现在有什么** | `apps/play-now/main.mjs`（骨架，已跑通）+ `src/game/adapter.mjs` + `games/_demo/`（模板/冒烟） |
+| **验收** | **3 个不同类型游戏**各完成 1 个任务：① 自写 FPS ② 2D 平台跳跃 ③ 带 UI 文字的游戏 |
+| 🔴 **底线** | 不读内存、不接协议、不装 mod。**游戏可以自己交画面（像素），但不可以交状态（变量）** |
+| **首个任务** | 见 §4.2（自写 FPS，含完整规格） |
+
+### 项目 ③ `mc-now` —— MC 评测台 + 展示
+
+| | |
+|---|---|
+| **目标** | **有精确真值的考场**：验证 ①② 到底行不行，顺手给人看 |
+| **输入** | 真值：`mineflayer`（协议，62 包/s、20 tick/s、60 ms 反应）或 `mcctp`（键鼠注入，有画面） |
+| **输出** | 三个考场的 PASS/FAIL + 归因报告 |
+| **现在有什么** | 一整套：观测（RCON）、判据/归因、体检、考场、`probe-play` 一条命令跑完；mineflayer 驱动 19 个动作 |
+| **验收** | 砍树/走路/打怪三个考场能出 PASS + 归因（**今天已达成**） |
+| 🔴 **纪律** | **不在这里追"最强 AI"**。新功能能落 ① 就别落 ③ |
+| **首个任务** | 见 §4.3 |
+
+### 共享层（不算独立项目，但谁都能用）
+
+| 包 | 内容 | 归属 |
+|---|---|---|
+| `packages/core` | 抓帧（`src/shot.js`）、帧管线（`pipeline/gate/sheet/frames`）、LLM 大脑（`src/brain`） | **放项目 ②**（它最通用），①③ 只读依赖 |
+| `packages/bench` | 判据 + 归因（`src/observe/verdict.mjs`，纯函数）+ 报告 | **放项目 ③**（考场最多），② 复用 |
+
+> **为什么共享层要有明确归属**：没主的代码谁都不敢改。给它一个"户主"，改动才有人负责。
+
+---
+
+## 2. 目标目录 + 现状映射
+
+```
+packages/visual/      ← src/scene/*  + space3d/{vo,pgo,ground,measure,rectify,pipeline,planner,cvsgbm,...}
+packages/visual/semantic/    ← space3d/mc/{detect,detect-live,detect-mob,track,stereo,vision}  + models/
+packages/plan/servo/       ← space3d/mc/{servo,agent-state,safety,act-discrete} + mc/tasks/duel-servo.mjs
+packages/core/        ← src/{shot,pipeline,gate,frames,sheet,layout,overlay,novelty,segment,select,brain}
+packages/bench/       ← src/observe/verdict.mjs + tools/probe-play.mjs 的报告部分
+apps/robot/           ← robot/real/*  + space3d/mc/{exec,canDo,actions}（给底盘的适配）
+apps/play-now/        ← 已有骨架 + 未来的大脑接线
+apps/mc-now/          ← src/{drivers,observe,actions,perceive} + tools/{probe-play,probe-skills,harness,launch-ai}
+                        + space3d/mc/{anvil,visible,voxdepth,mcroom,mcpath,natural,blockgt,blockworld}
+games/<id>/adapter.mjs
+```
+
+**已经存在、别删**：
+- `apps/mc-now/main.mjs`（转发壳）、`apps/play-now/main.mjs`（骨架）、`src/game/adapter.mjs`、`games/_demo/`
+- `test/boundaries.test.mjs`（5 条边界门）
+
+**⚠️ 目录名骗人的地方**（这轮拆分的核心）：
+- `src/scene/` 是**通用视觉**（sgm/depth），却放在游戏侧 → 该去 `packages/visual`
+- `space3d/mc/` 里混了三种东西：**MC 真值**（anvil/visible）、**视觉语义**（detect/track）、**伺服**（servo/agent-state）
+  → 按"认不认游戏"拆开，不是整个搬
+
+---
+
+## 3. 依赖规则（已变成会红的测试）
+
+**三条硬规矩**：
+
+1. **VISION 不认识任何游戏**，也不认识 SERVO（只吐几何）
+2. **SERVO 不 await、不读网络、不做语义**（只吃 `AgentState`、只吐 `Command`）
+3. **MCNOW / PLAYNOW 都不知道对方存在**（只通过 BENCH 的判据被同一把尺子量）
+
+`test/boundaries.test.mjs` 已经把其中 5 条钉住：
+
+| 门 | 内容 |
+|---|---|
+| 1 | `src/scene/**` 不许 import 任何游戏执行层 |
+| 2 | `space3d` 顶层（视觉内核）不许 import 任何游戏执行层 |
+| 3 | `space3d/mc/**` 不许反向 import `src/{drivers,actions,observe,perceive}` 或 `bin/` |
+| 4 | `apps/play-now` 不许碰 MC 的任何东西 |
+| 5 | `apps/mc-now/main.mjs` 只许 import 内置模块（转发壳） |
+
+> **搬运时先跑这条测试**。它红了就说明你搬错了抽屉。
+
+---
+
+## 4. 各项目的第一个任务书
+
+### 4.1 `vision-robot`（先立尺子，再谈优化）
+
+1. **跑一遍基线**，确认今天的数字还是那个数：
+   ```bash
+   cd dsh-play-now && node space3d/tools/regress.mjs          # 逐位一致（6/6）
+   node --test --test-timeout=60000 space3d/test/*.test.mjs   # 视觉那套
+   ```
+2. **写一张指标表**（`packages/visual/METRICS.md`），只许写能测的：
+   单帧耗时（p50/p95）、深度误差（P50/P90/P99）、位姿漂移（每 10 m）、
+   地图分辨率、内存峰值、**在什么机器上测的**。
+3. **给"语义"单独一张表**：不要和几何混。现在的样子是几何 5~30 ms、语义 180~230 ms。
+4. **目标**：内核单帧 ≤ 30 ms @ CPU；SERVO 周期 p95 < 50 ms；一条室内路线（有门槛）走完。
+5. 🔴 **不许挑场景**：验收必须用"不友好场景 + 弄脏位姿"之后再读数字（这是 12-03 定的规矩）。
+
+### 4.2 `play-now`（先把第二个游戏写出来）
+
+**自写 FPS 规格**（别做成大项目，一屏能做完全部任务就行）：
+
+| 项 | 要求 |
+|---|---|
+| 形态 | 单页 HTML + Canvas 2D 光线投射（Wolfenstein 风格），无外部依赖；320×180 放大显示 |
+| 关卡 | 3 个房间 + 2 扇门 + 1 个墙上开关 + 1 个终点区 |
+| 操作 | `WASD` 移动、`Q/E` 转身、`F` 交互（开关）、`Esc` 暂停 |
+| 画面事实 | 开关按下后**灯变绿**；门打开后**通道可见**；到终点后**屏幕上出现 `LEVEL CLEAR`** |
+| 任务（只凭画面判） | ① 画面里出现绿色灯块（开关成功）② 通道处的地板颜色可见（门开了）③ 出现 `LEVEL CLEAR` 字样（像素模板匹配或 OCR） |
+| 反例（必须拒绝） | 判据**不许**读游戏内部的 `doorOpen` 变量；只许读像素 |
+| 抓帧 | 游戏提供 `GET /frame.png`（返回当前画布像素）。**这是合规的**：交的是画面，不是状态 |
+
+做完这三件事，就把 `games/fps-demo/adapter.mjs` 写出来（照抄 `games/_demo/adapter.mjs` 的三个函数），
+用 `node apps/play-now/main.mjs --game fps-demo` 跑通"校验 → 抓帧 → 任务判据"。
+
+> **为什么先做这个**：如果 `GameAdapter` 撑不住第二个游戏，现在改比以后改便宜 100 倍。
+
+### 4.3 `mc-now`（把 mineflayer 收尾 + 双连接验证 + 打怪备份）
+
+按顺序做，每步都能单独验收：
+
+1. **P2 · 让砍树在 mineflayer 上跑通**
+   - `skills.chop/digThrough` 用的是 `digHold`（mcctp 的"按住左键"），mineflayer 没有 → 改成逐块 `digAt`
+   - `goTo/chopNearest` 里的 `visible`（读 region，0.8~2 s）→ `bot.findBlock`（3~8 ms）
+   - 验收：`node drivers/mineflayer/probe-p1.mjs` 那种独立探针跑 `chopNearest`，端到端 < 3 s
+2. **双连接跑一轮**（见 §5）：`node apps/mc-now/main.mjs --driver mineflayer --mc 127.0.0.1:25565 --mc-user dshbot`
+3. **视觉打怪备份**（见 §6）
+4. **冻结**：之后除了"跑考场 + 出报告"，不在 MC 里加功能
+
+---
+
+## 5. 双连接：大脑 / 小脑 / 身体 / 眼睛
+
+老板的方向是对的：**AI 是大脑，mineflayer 是小脑（管运动）**。但有一个**必须先想清楚的坑**：
+
+### 🔴 "谁是真身"这个坑
+
+- 客户端（出画面）必须**登录**才有画面；mineflayer bot 也必须**登录**才能动。
+- **同一个账号不能同时登两次**（会被顶下线）。
+- 所以双连接 = **两个账号**：`ai`（客户端，眼睛）+ `dshbot`（mineflayer，身体）。
+
+那问题来了：**模型看到的是 `ai` 的眼睛，动的却是 `dshbot` 的身体** —— 两边位置不同，指令必然错位。
+
+### 两个解法（先验第一个）
+
+| 方案 | 怎么干 | 代价 |
+|---|---|---|
+| **A. `spectate`（推荐先试）** | `/spectate dshbot ai` 让客户端把镜头绑到 bot 身上 —— 画面就是"bot 的第一人称" | 旁观视角**没有手/血条/准星**，模型少几条信息 |
+| **B. 摄像头跟随** | 每 100 ms 用 RCON `tp ai <bot坐标> <bot朝向>`，让 `ai` 当摄影机 | RCON 一条 0~1 ms，20 Hz 都够；但客户端会有轻微位移抖动，且 `ai` 会掉血/掉饥饿（给它 `spectate` 或无敌） |
+
+**验收**：抓一帧，画面里的准星/朝向与 bot 的 `pose` 一致（±2°）。
+
+### 时序（这就是"怎么协调比较流畅"）
+
+```
+大脑（1 Hz）  ── 下发"目标"（去哪 / 砍哪棵 / 打谁）──▶  小脑
+小脑（20 Hz） ── 自己算路径、执行、遇阻自己绕 ──▶ 身体
+小脑（5 Hz）  ── 回执：进度% / 卡住?  ──▶ 大脑
+眼睛（按需）  ── 每 0.5~1 s 抓一帧给大脑看语义 ──▶ 大脑
+```
+
+三条纪律：
+
+1. **大脑下发"目标"，不下发"动作序列"**。动作序列是小脑的事。
+2. **改主意 = 换目标**（小脑放弃当前路径重算），**不是"取消动作 + 重发动作"**（那会踩出半截状态）。
+3. **不要每 tick 回执**。小脑 20 Hz 是给自己用的，回给大脑 5 Hz 就够。
+
+---
+
+## 6. 视觉打怪怎么备份（老板明确要求）
+
+**要备份的是什么**：那套"纯视觉认怪 + 双目测距 + 跟踪"的闭环。它的价值不是"能在 MC 里打怪"，
+而是"**在一台只有相机的机器上能认出一个会动的目标并靠近它**" —— 这正是小车要的能力。
+
+| 项 | 位置 |
+|---|---|
+| 认怪/跟踪/测距 | `space3d/mc/{detect,detect-live,detect-mob,track,stereo,vision}.mjs` |
+| 感知分层 | `space3d/mc/perceive/{diff,range,scan,mobs}.mjs` |
+| 闭环任务 | `space3d/tools/{vision-combat,vision-fight}.mjs`、`space3d/mc/tasks/duel-servo.mjs` |
+| 模型 | `space3d/runs/mobs/mobs-v2b/weights/best.onnx`（PASS 9/12 的就是它，同目录还有 names.json） |
+| 文档 | `docs/history/交接-纯视觉打怪-20261203-收工.md`、`交接-认怪接入-v2-20261204.md` |
+| 测试 | `space3d/test/{detect,detect-live-golden,combat,duel-servo}.test.mjs` + `test/golden/` |
+
+**备份做法（三件，缺一不可）**：
+
+1. **打 tag**：`git tag vision-combat-9of12-20261204`（在 `3bffecc` 上）——
+   以后任何时候 `git checkout` 回来，这套数字都还能复现。
+2. **写一份"它是什么/怎么跑"**：`docs/history/备份-视觉打怪-20261204.md`，
+   含：怎么起（命令）、怎么评测（12 局怎么摆）、当前数字（9/12）、**它依赖哪些 MC 的东西**
+   （哪些是"评测场"而不是"能力"——这部分以后要换成真实场景）。
+3. **搬进项目 ① 时不许"顺手优化"**：先原样搬（只改 import），跑一遍测试确认数字不变，再谈改。
+
+> 备份的判据不是"代码还在"，是"**跑起来还是 9/12**"。所以 tag + 能复现的命令，两样缺一都不算备份。
+
+---
+
+## 7. 今天做完了什么 / 没做完什么
+
+### 已完成（都能验）
+
+| 什么 | 怎么验 |
+|---|---|
+| 测试链路：体检→考场→跑→判→归因，一条命令 | `node tools/probe-play.mjs --scenario chop` |
+| 运动流畅度：`walkToward`/`goTo`（一步到位，20 Hz 内环） | `node .tmp` 里的探针，或看 `via:"goto"` |
+| mineflayer 接入 P1：`walkToward` 走 pathfinder | `node drivers/mineflayer/probe-p1.mjs`（6 米 912 ms） |
+| mineflayer 能力实测清单 | `node drivers/mineflayer/probe-capabilities.mjs` |
+| 精度：mineflayer `pose/face` 与 RCON 逐点一致 | 同上（0/90/−45/180 四个点） |
+| 分层规划 + 5 条边界门 + 两个入口骨架 | `node --test test/boundaries.test.mjs` |
+
+### 未完成（按优先级）
+
+1. **视觉内核指标表**（项目 ① 的第一件事，没有它"延迟低"是口号）
+2. **自写 FPS + 第二个游戏适配器**（项目 ②）
+3. `chop` 在 mineflayer 上跑通（`digHold`→`digAt`、`visible`→`findBlock`）+ 双连接验证
+4. 视觉打怪的 tag + 备份说明（§6 的第 1、2 件，第 3 件要等搬家时）
+
+---
+
+## 8. 坑清单（今天新挖的，按类别）
+
+### 8.1 协议 / 口径（最容易把人送走的一类）
+
+| 坑 | 真相 | 对策 |
+|---|---|---|
+| `execute if block ... air` 条件不成立 | **执行者是玩家时什么都不回**（不是 `Test failed`） | `if` + `unless` 两边都问，两个都不过才是"读不到" |
+| `actions.jsonl` 的 `at` | 是**动作结束**时刻，不是开始 | 配对窗口 `[at-elapsed, at]` |
+| 驱动账本 yaw | 只记"自己发过的 turn"，别人 `tp` 的朝向它不知道（实测差 180°） | 动手前 `syncPose()` 用 RCON 真值校准 |
+| mineflayer 的 `entity.yaw` | 与 MC `Rotation` 差 **`180 − θ`**（pitch 取负） | `pose/face` 里换算，四个点验过 |
+| RCON 并发 | 同一 socket 并发会互串回包 | `cmd()` 排队（已实现）+ 别用 `Promise.all` |
+
+### 8.2 工具 / 环境
+
+| 坑 | 真相 | 对策 |
+|---|---|---|
+| 读 region | **同步读盘 0.8~2 s**，堵事件循环 → 那段时间 RCON 全部超时 | 读的时候让开观测定时器 |
+| 窗口被最小化 | 抓帧退化成 `native` **600 ms/帧**；且 `--limit` 不触发（它挂在帧上） | `--limit` 加墙钟兜底（已实现）；体检两个通道都试 |
+| sidecar 透传 | 主包和 sidecar **两道都只挑 `detail`**，动作自己的字段被吞 | 两道都改成透传（已实现） |
+| 考场 | 封闭但**没装灯** = 黑屋子，模型只会反复 look | 荧石天花板 + 四角地灯；`probe-play` 量亮度 <45 直接不跑 |
+
+### 8.3 方法论（比代码更重要）
+
+| 坑 | 对策 |
+|---|---|
+| 把"它笨"当成结论 | 先问"它瞎吗"：画面亮不亮、观测读得到吗、方向对不对。今天三次都是环境问题 |
+| 判据全塞成硬判据 | 硬（目标达成）/ 软（白按、卡住）分开；软不过记 ⚠️ 不记 FAIL |
+| 用字符串匹配判 import | 用**解析后的绝对路径**，否则 `space3d/mc/actions.mjs` 会被误判 |
+| 一次大搬家 | 一个模块一次，每步跑全量测试 |
+| 为好看挑场景 | 验收必须"不友好场景 + 弄脏位姿" |
+
+---
+
+## 9. 开工前三件事
+
+1. **读**：本文 + `docs/规划-四条线怎么分-20261204.md`（分层理由）+ `docs/对比-mineflayer与纯视觉-20261204.md`（为什么快慢不同）。
+2. **跑**：
+   ```bash
+   cd D:/deepseek/3-Life/dsh-play-now
+   node --test --test-timeout=60000            # 期望 738 全绿
+   node --test test/boundaries.test.mjs        # 5 条边界门
+   node apps/play-now/main.mjs --game _demo    # 任意游戏骨架能跑
+   ```
+3. **选一个项目**（别同时开三个）：① `vision-robot` ② `play-now` ③ `mc-now`，
+   然后**只碰那个项目目录**，边界测试会替你拦越界。
+
+---
+
+## 10. 命令速查
+
+```bash
+# ---- 项目 ③ mc-now（评测台）
+cd D:/Minecraft/server && "C:/Users/10437/AppData/Roaming/.hmcl/java/windows-x86_64/mojang-java-runtime-delta/bin/java.exe" -Xmx2G -jar server.jar nogui
+node tools/launch-ai.mjs --mc 127.0.0.1:25565 --no-subtitles     # 客户端（出画面）
+node tools/probe-play.mjs --preflight                            # 六项体检
+node tools/probe-play.mjs --scenario chop                         # 跑一场并判
+node tools/probe-play.mjs --replay runs/play-chop-xxxx            # 只判已有日志
+node drivers/mineflayer/probe-capabilities.mjs                    # mineflayer 能力清单
+node drivers/mineflayer/probe-p1.mjs                              # 换驱动走 A*
+
+# ---- 项目 ② play-now（任意游戏）
+node apps/play-now/main.mjs --game _demo
+node apps/play-now/main.mjs --game fps-demo --act forward --dry
+
+# ---- 项目 ① vision-robot
+node space3d/tools/regress.mjs
+node space3d/tools/vision-combat.mjs --dist 8 --max 25 --model space3d/runs/mobs/mobs-v2b/weights/best.onnx
+node space3d/tools/mc-steps-run.mjs        # T4 真服那趟（一直没跑过，随时可跑）
+
+# ---- 全体
+node --test --test-timeout=60000
+```
+
+---
+
+## 11. 一句话交接
+
+**别再往 MC 里加东西了。** 那个练习场已经够用（三个考场 + 归因报告都能跑）。
+真正值钱的是"看图就能在陌生空间里行动"这件事，它现在缺的是：
+**一张能测的指标表**（①）、**第二个非 MC 的游戏**（②）、**一次真机路线**（①）。
