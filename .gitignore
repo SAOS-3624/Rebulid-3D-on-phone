@@ -36,3 +36,5 @@ apps/play-now/games/godot-fps/.godot/
 space3d/data-real/
 # 真值点云缓存（几百万点，二进制，重生成只要几百 ms）
 *.f32
+# 单目深度生成的派生数据集（ZipDepth 输出，可由 tools/zipdepth_to_dsh.py 重生成）
+space3d/data-mono/

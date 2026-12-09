@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 import { Tsdf } from '../packages/visual/tsdf.js';
 import {
-  scanQuality, overlayQuality, worstCell,
+  scanQuality, overlayQuality, worstCell, autoRayStride,
   Q_OK, Q_BAD, Q_UNSEEN, Q_NO_DATA,
 } from '../packages/visual/scan-quality.mjs';
 
@@ -155,4 +155,99 @@ test('worstCell：全都好 ⇒ best=-1 且提示"都不错"（不给假警报�
   const r = worstCell(q, W, H);
   assert.equal(r.best, -1);
   assert.match(r.hint, /不错/);
+});
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 下面是**实时优化**（rayStride>1）的回归测试。
+ *
+ * 背景：`raycastDepth` 用 stride>1 时只填 1/stride² 的像素，其余预测深度是 NaN。
+ * 旧逻辑逐像素判 NaN ⇒ 未采样像素全变 UNSEEN ⇒ 整张预览图泛青的假提示。
+ * 现在的做法：在采样网格上判定**状态**，再最近邻上采样（离散量不会跨遮挡混值）。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+test('🔴 rayStride>1：未采样的像素不会被误判成 UNSEEN（完整地图）', () => {
+  const t = mapOf(3.0);
+  const q1 = scanQuality(t, constDepth(3.0), W, H, CAM, { edgeSkip: 0, minBlob: 0, rayStride: 1 });
+  const q4 = scanQuality(t, constDepth(3.0), W, H, CAM, { edgeSkip: 0, minBlob: 0, rayStride: 4 });
+
+  assert.equal(q1.stats.unseen, 0);
+  // 这一条是整个优化的核心：旧逻辑这里会是约 15/16 的像素
+  assert.equal(q4.stats.unseen, 0, `stride=4 时不该有假 UNSEEN，实测 ${q4.stats.unseen}`);
+  assert.ok(q4.stats.okRatio > 0.99, `应几乎全 OK，实测 ${(q4.stats.okRatio * 100).toFixed(1)}%`);
+});
+
+test('🔴 rayStride>1：空地图时 UNSEEN 仍覆盖全图（状态要上采样，不能只填 1/stride²）', () => {
+  /**
+   * 反向验证：地图一块都没有、实拍处处有深度 ⇒ **每个像素**都该是 UNSEEN。
+   * 如果状态上采样写错（只复制采样点、其余留 NO_DATA），这里会少一大片。
+   */
+  const empty = new Tsdf({ voxel: 0.1 });
+  const q = scanQuality(empty, constDepth(3.0), W, H, CAM, { edgeSkip: 0, minBlob: 0, rayStride: 4 });
+  assert.equal(q.stats.unseen, W * H, `应全图 UNSEEN，实测 ${q.stats.unseen}/${W * H}`);
+  assert.equal(q.stats.ok, 0);
+});
+
+test('rayStride>1 与逐像素基准的判定一致（BAD 偏差 <15%，无 OK→UNSEEN）', () => {
+  /**
+   * 用一张 160×120 的平面地图 + 中间 80×60 的"偏 50 cm"方块：
+   * BAD 区域足够大，边界效应被摊薄，能稳定验证"优化前后结论基本不变"。
+   */
+  const W2 = 160, H2 = 120, F2 = 150;
+  const cam2 = { pos: [0, 0, 0], yaw: 0, pitch: 0, f: F2, cx: W2 / 2 - 0.5, cy: H2 / 2 - 0.5 };
+  const t = new Tsdf({ voxel: 0.1 });
+  t.integrate(new Float32Array(W2 * H2).fill(3.0), W2, H2, cam2);
+
+  const d = new Float32Array(W2 * H2).fill(3.0);
+  const x0 = Math.floor(W2 * 0.25), x1 = Math.floor(W2 * 0.75);
+  const y0 = Math.floor(H2 * 0.25), y1 = Math.floor(H2 * 0.75);
+  for (let v = y0; v < y1; v++) for (let u = x0; u < x1; u++) d[v * W2 + u] = 3.5;   // 偏 0.5 m
+
+  const q1 = scanQuality(t, d, W2, H2, cam2, { rayStride: 1, edgeSkip: 0, minBlob: 0 });
+  const q4 = scanQuality(t, d, W2, H2, cam2, { rayStride: 4, edgeSkip: 0, minBlob: 0 });
+
+  assert.ok(q1.stats.bad > 4000, `基准应有成片 BAD，实测 ${q1.stats.bad}`);
+  const badDiff = Math.abs(q4.stats.bad - q1.stats.bad) / q1.stats.bad;
+  assert.ok(badDiff < 0.15, `BAD 数量偏差应 <15%，实测 ${(badDiff * 100).toFixed(1)}%（${q1.stats.bad} → ${q4.stats.bad}）`);
+  assert.equal(q1.stats.unseen, 0);
+  assert.equal(q4.stats.unseen, 0);
+
+  let agree = 0, ok2unseen = 0;
+  for (let i = 0; i < W2 * H2; i++) {
+    if (q1.state[i] === q4.state[i]) agree++;
+    if (q1.state[i] === Q_OK && q4.state[i] === Q_UNSEEN) ok2unseen++;
+  }
+  assert.equal(ok2unseen, 0, `绝不能把 OK 误判成 UNSEEN，实测 ${ok2unseen}`);
+  assert.ok(agree / (W2 * H2) > 0.97, `逐像素一致度应 >97%，实测 ${(agree / (W2 * H2) * 100).toFixed(2)}%`);
+});
+
+test('rayStride>1 + 动态掩膜：掩膜内的判定不会扩散到周围静态背景', () => {
+  const t = mapOf(3.0);
+  const d = constDepth(2.5);                  // 全是"不准"
+  const mask = new Uint8Array(W * H);
+  for (let v = 0; v < 20; v++) for (let u = 0; u < W; u++) mask[v * W + u] = 1;   // 上半屏是人
+
+  const q = scanQuality(t, d, W, H, CAM, { rayStride: 4, edgeSkip: 0, minBlob: 0, mask });
+  for (let v = 0; v < 20; v++) {
+    for (let u = 0; u < W; u++) assert.notEqual(q.state[v * W + u], Q_BAD, '掩膜内的像素不该判 BAD');
+  }
+  assert.ok(q.stats.bad > 0, '下半屏仍应判 BAD');
+});
+
+test('worstCell：rayStride 变化不会让 3×3 方向乱跳', () => {
+  const t = mapOf(3.0);
+  const d = constDepth(3.0);
+  // 右下象限挖一块"不准"（画面 3×3 的右下格）
+  for (let v = 32; v < H; v++) for (let u = 40; u < W; u++) d[v * W + u] = 2.5;
+
+  const r1 = worstCell(scanQuality(t, d, W, H, CAM, { rayStride: 1, edgeSkip: 0, minBlob: 0 }), W, H);
+  const r4 = worstCell(scanQuality(t, d, W, H, CAM, { rayStride: 4, edgeSkip: 0, minBlob: 0 }), W, H);
+  assert.equal(r1.best, 8, `基准应指向右下（8），实测 ${r1.best}`);
+  assert.equal(r4.best, r1.best, `优化后方向不应跳变：${r1.best} → ${r4.best}`);
+});
+
+test('autoRayStride：小图保持逐像素，600×340 选 4~6（实时预算）', () => {
+  assert.equal(autoRayStride(W, H), 1, '64×48 太小，应保持 stride=1（老测试行为不变）');
+  const s600 = autoRayStride(600, 340);
+  assert.ok(s600 >= 4 && s600 <= 6, `600×340 应选 4~6，实测 ${s600}`);
+  assert.ok(600 * 340 / (s600 * s600) < 8000, '射线数应压到 8 千以内（250 ms 预算）');
 });

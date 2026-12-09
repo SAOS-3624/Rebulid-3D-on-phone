@@ -212,6 +212,13 @@ export function parseOpts(argv) {
      * `tools/replica_to_dsh.py` 转换 → `space3d/data-real/<scene>/`。
      */
     real: bool('real', false),
+    /**
+     * `--real` 时从哪个目录读场景。默认 `space3d/data-real/`。
+     *
+     * 用来跑**派生数据集**（比如单目深度生成的 `data-mono/`）而不覆盖源数据 ——
+     * 这个参数是必须的：没有它就只能靠改名/软链去切换，容易把真值数据弄坏。
+     */
+    realDir: A('real-dir', null),
   };
 }
 

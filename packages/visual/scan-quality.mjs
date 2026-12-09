@@ -38,6 +38,135 @@ export const Q_UNSEEN = 2;
 export const Q_BAD = 3;
 
 /**
+ * 根据分辨率选一个"够快又够准"的 raycast 步长。
+ *
+ * ## 为什么需要它
+ *
+ * 逐像素 raycast 是这一层的**全部**开销：600×340（20 万像素）在办公室场景下要 2.8 s，
+ * 一帧 2.8 s 的提示没有任何意义 —— 用户早走过去了。而 `scanQuality` 的输出是一张
+ * **给人看的高亮提示**，不是重建精度指标：6 像素的判定粒度完全够"指出该扫哪"。
+ *
+ * 目标约 6k 条射线（`stride≈6` 时 600×340 冷启动约 100~160 ms，
+ * 给 250 ms 预算留出约一倍余量；两个真实场景下 BAD/UNSEEN 与 stride=1 的偏差都在 1.5% 内）。
+ * 小图（测试里的 64×48）会算出 0 ⇒ 钳到 1，**与原逐像素行为完全一致**。
+ *
+ * 🔴 不要把它想成"降采样实拍深度"。实拍深度始终按全分辨率判断，
+ * 降采样的只有 raycast；缺掉的预测深度由 `stateFromGrid` 用"状态最近邻"补齐。
+ *
+ * @param {number} w @param {number} h
+ * @returns {number} ≥1 的整数步长
+ */
+export function autoRayStride(w, h) {
+  const targetRays = 6000;
+  const s = Math.round(Math.sqrt((w * h) / targetRays));
+  return s < 1 ? 1 : s;
+}
+
+/**
+ * 🔴 **stride>1 时，raycast 只填 `1/stride²` 的像素，其余预测深度是 `NaN`。**
+ *
+ * 这是本模块最容易踩的坑：若仍按"预测深度是不是 NaN"逐像素判 UNSEEN，
+ * 那么 15/16 的像素都会被判成"地图缺这一块"——整张预览图泛青，
+ * 用户会对着已经扫好的墙反复扫。实测 stride=4 直接把 19 万像素打成 UNSEEN，
+ * 而真值只有 2 千。
+ *
+ * ## 为什么上采样**状态**而不是深度
+ *
+ * 试过三种深度上采样（最近邻、双线性、断崖保护双线性），共同问题是
+ * **跨遮挡边界混值**：前景 1 m、背景 3 m，插值出的 2 m 和两边都不像，
+ * 于是在每个物体轮廓上造出一圈假 BAD/假 OK。而状态是离散的：
+ * 在采样点上已经判好"这个方向地图有没有、准不准"，最近邻复制只是把
+ * 结论扩展到相邻几个像素，**永远不会把两个面的深度混在一起**。
+ *
+ * ## 语义边界（必须守住）
+ *
+ * · `NO_DATA` 仍然逐像素按**实拍深度**判：实拍没深度就是没深度，与地图无关。
+ * · 采样点自己实拍无深度时，状态是 `NO_DATA`；不能把这片 NO_DATA 硬扩给
+ *   邻居（会把有实拍深度的像素误标成"忽略"）。此时用该采样点的**预测深度**
+ *   （raycast 与实拍无关，照样有效）现算这一像素的残差。
+ * · 因此 `UNSEEN` 只会在"最近采样射线确实没命中"的邻域出现，不会因为
+ *   "没采样到"而出现。
+ *
+ * @returns {{state:Uint8Array, residual:Float32Array}}
+ */
+function stateFromGrid(rc, depth, w, h, stride, tol, mask) {
+  const gw = Math.floor((w - 1) / stride) + 1;   // 采样列数
+  const gh = Math.floor((h - 1) / stride) + 1;   // 采样行数
+
+  // ① 只在采样网格上跑一遍"实拍有没有 / 地图有没有 / 差多少"
+  const gState = new Uint8Array(gw * gh);
+  const gRes = new Float32Array(gw * gh);
+  // 掩膜采样格单独标记：它的判定来自"人/椅子"，不能扩散给周围的静态背景，
+  // 否则优化后会在人物边缘多出一圈假 BAD（那正是 mask 想避免的）。
+  const gMasked = mask ? new Uint8Array(gw * gh) : null;
+  for (let gv = 0; gv < gh; gv++) {
+    const v = gv * stride;
+    for (let gu = 0; gu < gw; gu++) {
+      const u = gu * stride;
+      const g = gv * gw + gu;
+      const i = v * w + u;
+      if (mask && mask[i]) { gMasked[g] = 1; continue; }   // 保持 Q_NO_DATA
+      const dr = depth[i];
+      if (!(dr === dr)) { gState[g] = Q_NO_DATA; continue; }
+      const dp = rc.depth[i];
+      if (Number.isNaN(dp)) { gState[g] = Q_UNSEEN; continue; }
+      const e = Math.abs(dp - dr);
+      gRes[g] = e;
+      gState[g] = e > tol ? Q_BAD : Q_OK;
+    }
+  }
+
+  // ② 全图每个像素预先算好"最近的采样格下标"，避免在主循环里做除法取整
+  const guOf = new Int32Array(w);
+  const gvOf = new Int32Array(h);
+  for (let u = 0; u < w; u++) {
+    let gu = Math.round(u / stride);
+    if (gu > gw - 1) gu = gw - 1;              // 🔴 不能钳到 w-1：那不是采样列
+    guOf[u] = gu;
+  }
+  for (let v = 0; v < h; v++) {
+    let gv = Math.round(v / stride);
+    if (gv > gh - 1) gv = gh - 1;
+    gvOf[v] = gv;
+  }
+
+  // ③ 状态最近邻上采样（离散量复制，不是深度插值）
+  const state = new Uint8Array(w * h).fill(Q_NO_DATA);
+  const residual = new Float32Array(w * h).fill(NaN);
+  for (let v = 0; v < h; v++) {
+    const gv = gvOf[v];
+    const sv = gv * stride;
+    const row = gv * gw;
+    for (let u = 0; u < w; u++) {
+      const i = v * w + u;
+      const dr = depth[i];
+      if (!(dr === dr)) continue;              // 实拍无深度：保持 NO_DATA
+      const gu = guOf[u];
+      const g = row + gu;
+      if (gMasked && gMasked[g]) continue;     // 掩膜采样格的判定不向外扩散
+      let st = gState[g];
+      let e = gRes[g];
+      if (st === Q_NO_DATA) {
+        // 采样点实拍无深度（传感器空洞），但本像素有 —— 预测深度值得用
+        const dp = rc.depth[sv * w + gu * stride];
+        if (Number.isNaN(dp)) { st = Q_UNSEEN; e = NaN; }
+        else { e = Math.abs(dp - dr); st = e > tol ? Q_BAD : Q_OK; }
+      }
+      state[i] = st;
+      residual[i] = e;
+    }
+  }
+
+  // ④ 动态掩膜按**全分辨率**盖掉（掩膜本来就是逐像素的，不能跟着采样走）
+  if (mask) {
+    for (let i = 0; i < w * h; i++) {
+      if (mask[i]) { state[i] = Q_NO_DATA; residual[i] = NaN; }
+    }
+  }
+  return { state, residual };
+}
+
+/**
  * 给一帧算"扫描质量图"。
  *
  * @param {object} tsdf `Tsdf` 实例（只读）
@@ -46,8 +175,9 @@ export const Q_BAD = 3;
  * @param {object} cam 这一帧的位姿（`basis` 或 yaw/pitch/roll）
  * @param {object} [opts]
  * @param {number} [opts.tol=0.05]   残差超过多少算 BAD（米）。默认 5 cm —— 和体素同量级
- * @param {number} [opts.rayStride=1] raycast 步长。**默认 1**：预览要逐像素判断，
- *                                    降采样会让没有射线的像素全变成 UNSEEN（假提示）
+ * @param {number} [opts.rayStride]  raycast 步长。默认由 `autoRayStride(w,h)` 给
+ *                                    （600×340 ⇒ 6，冷启动约 100~160 ms；64×48 ⇒ 1）。
+ *                                    显式传 1 可强制逐像素（慢，仅用于对拍/基准）。
  * @param {number} [opts.edgeSkip=2]  深度边缘外扩多少像素不算 BAD（剔除遮挡边界）
  * @param {Uint8Array} [opts.mask]    1 = 跳过（动态掩膜），这些像素不给任何提示
  * @returns {{state:Uint8Array, residual:Float32Array, stats:object, ms:number}}
@@ -58,22 +188,30 @@ export function scanQuality(tsdf, depth, w, h, cam, opts = {}) {
   const tol = opts.tol ?? 0.05;
   const edgeSkip = opts.edgeSkip ?? 2;
   const mask = opts.mask ?? null;
+  const rayStride = Math.max(1, Math.floor(opts.rayStride ?? autoRayStride(w, h)));
 
-  const rc = tsdf.raycastDepth(w, h, cam, { stride: opts.rayStride ?? 1 });
+  const rc = tsdf.raycastDepth(w, h, cam, { stride: rayStride });
 
-  const state = new Uint8Array(w * h).fill(Q_NO_DATA);
-  const residual = new Float32Array(w * h).fill(NaN);
+  let state, residual;
+  if (rayStride === 1) {
+    // 原逐像素路径：小图/显式对拍时保持一模一样的行为
+    state = new Uint8Array(w * h).fill(Q_NO_DATA);
+    residual = new Float32Array(w * h).fill(NaN);
 
-  // ① 先按"实拍有没有 / 地图有没有"分档
-  for (let i = 0; i < w * h; i++) {
-    if (mask && mask[i]) continue;           // 动态物体：不给提示
-    const dr = depth[i];
-    if (!(dr === dr)) { state[i] = Q_NO_DATA; continue; }
-    const dp = rc.depth[i];
-    if (Number.isNaN(dp)) { state[i] = Q_UNSEEN; continue; }
-    const e = Math.abs(dp - dr);
-    residual[i] = e;
-    state[i] = e > tol ? Q_BAD : Q_OK;
+    // ① 先按"实拍有没有 / 地图有没有"分档
+    for (let i = 0; i < w * h; i++) {
+      if (mask && mask[i]) continue;           // 动态物体：不给提示
+      const dr = depth[i];
+      if (!(dr === dr)) { state[i] = Q_NO_DATA; continue; }
+      const dp = rc.depth[i];
+      if (Number.isNaN(dp)) { state[i] = Q_UNSEEN; continue; }
+      const e = Math.abs(dp - dr);
+      residual[i] = e;
+      state[i] = e > tol ? Q_BAD : Q_OK;
+    }
+  } else {
+    // stride>1：在稀疏网格上判定状态，再最近邻上采样（见 stateFromGrid 的文件注释）
+    ({ state, residual } = stateFromGrid(rc, depth, w, h, rayStride, tol, mask));
   }
 
   /**

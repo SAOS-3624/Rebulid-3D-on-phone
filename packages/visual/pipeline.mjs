@@ -81,7 +81,9 @@ export async function run(sceneName, opts, hooks = {}) {
    * 差别与限制见 `args.mjs` 的 `real` 注释。
    */
   const real = opts.real === true;
-  const dir = path.join(real ? DATA_REAL : DATA, sceneName);
+  // `--real-dir` 可以指到任意派生数据集（单目深度生成的、标定后的…），不必是 data-real
+  const realBase = opts.realDir ? path.resolve(opts.realDir) : DATA_REAL;
+  const dir = real ? (opts.realDir ? realBase : path.join(realBase, sceneName)) : path.join(DATA, sceneName);
   const scene = real ? loadRealScene(dir) : loadScene(dir);
 
   // 🔴 位姿脏化：**只在管线里脏，评测一律用干净 scene**（见文件头）。
