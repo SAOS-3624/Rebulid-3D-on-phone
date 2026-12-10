@@ -42,3 +42,6 @@ space3d/data-mono/
 space3d/data-mono-raw/
 # 双目融合导出的派生数据集（可由 tools/stereo_fuse_export.py 重生成）
 space3d/data-fuse/
+# 公平对比用的派生数据集（可由脚本重生成）
+space3d/data-gt29/
+space3d/data-gt600/

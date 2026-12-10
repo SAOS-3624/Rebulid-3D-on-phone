@@ -41,6 +41,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from zipdepth_stereo_train import DATA, MODEL, read_rgb, read_depth, half_rgb, half_depth, build_net  # noqa: E402
+from zipdepth_stereo_net2 import build_from_ckpt  # noqa: E402
 
 
 # ───────────────────────── 相机基（照搬 scene/depth.js）─────────────────────────
@@ -146,6 +147,8 @@ def main():
     ap.add_argument("--n", type=int, default=12)
     ap.add_argument("--threads", type=int, default=8)
     ap.add_argument("--max-rot", type=float, default=20.0)
+    ap.add_argument("--min-conf", type=float, default=1.01,
+                    help="置信度门限；>1 = 不筛（默认行为不变）。给值后同时报筛后的误差与有效率")
     a = ap.parse_args()
 
     import cv2
@@ -154,7 +157,7 @@ def main():
 
     ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
     S, dmax = ck["size"], ck["dmax"]
-    net = build_net(dmax, 48)
+    net = build_from_ckpt(ck)
     net.load_state_dict(ck["state"])
     net.eval()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -175,7 +178,6 @@ def main():
     steps = [int(x) for x in a.steps.split(",")]
     print(f"head dmax={dmax} size={S} 设备 {dev}  场景 {len(scenes)}  间隔 {steps}\n")
     print("  场景      间隔  基线    转角   整流有效  视差误差   深度误差中位  P90     深度有效")
-
     rows = []
     for sc in scenes:
         scdir = os.path.join(DATA, sc)
@@ -221,7 +223,9 @@ def main():
                 with torch.no_grad():
                     FL = torch.from_numpy(feats(L)).to(dev)
                     FR = torch.from_numpy(feats(R)).to(dev)
-                    dq = net(FL, FR)[0, 0].float().cpu().numpy()    # (S/4,S/4)
+                    dq, cq = net(FL, FR, return_conf=True)
+                    dq = dq[0, 0].float().cpu().numpy()    # (S/4,S/4)
+                    cq = cq[0, 0].float().cpu().numpy()
 
                 q = S // 4
                 sc_f = (S / w) / 4.0
@@ -232,10 +236,14 @@ def main():
                 if ok.sum() < 300:
                     continue
 
-                e_disp = np.abs(dq - gt)[ok] / sc_f
+                # 置信度门限：只保留网络自己"敢说话"的像素（>1 = 不筛，行为同改动前）
+                gate = ok if a.min_conf > 1.0 else (ok & (cq > a.min_conf))
+                if gate.sum() < 100:
+                    continue
+                e_disp = np.abs(dq - gt)[gate] / sc_f
                 pred600 = np.maximum(dq, 1e-3) / sc_f
                 gt600 = gt / sc_f
-                eZ = np.abs(f_ * b / pred600 - f_ * b / gt600)[ok]
+                eZ = np.abs(f_ * b / pred600 - f_ * b / gt600)[gate]
                 # 转角
                 cosr = float(np.clip(np.dot(M_A[:, 2], M_B[:, 2]), -1, 1))
                 rot = math.degrees(math.acos(cosr))
@@ -244,10 +252,16 @@ def main():
                 if rot > a.max_rot:
                     continue
                 rows.append((sc, step, b, rot, float(valid.mean()), float(np.median(e_disp)),
-                             float(np.median(eZ)), float(np.percentile(eZ, 90)), float(ok.mean())))
+                             float(np.median(eZ)), float(np.percentile(eZ, 90)),
+                             float(ok.mean()), float(np.percentile(e_disp, 90)),
+                             float(gate.sum() / max(1, ok.sum())),
+                             float(gate.sum() / max(1, (mk > 0).sum()))))
                 print(f"  {sc:9s} {step:3d}  {b:.2f}m  {rot:5.1f}°  {valid.mean() * 100:6.1f}%   "
                       f"{np.median(e_disp):7.2f}px  {np.median(eZ) * 100:8.1f}cm  "
-                      f"{np.percentile(eZ, 90) * 100:7.1f}cm  {ok.mean() * 100:5.0f}%")
+                      f"{np.percentile(eZ, 90) * 100:7.1f}cm  {ok.mean() * 100:5.0f}%  "
+                      f"P90 {np.percentile(e_disp, 90):6.2f}px  "
+                      f"保留 {gate.sum() / max(1, ok.sum()) * 100:4.0f}%  "
+                      f"覆盖 {gate.sum() / max(1, (mk > 0).sum()) * 100:4.0f}%")
                 if len(rows) >= a.n * len(steps):
                     break
             if len(rows) >= a.n * len(steps):
@@ -255,11 +269,14 @@ def main():
 
     if rows:
         r = np.array([x[2:] for x in rows], dtype=float)
-        print(f"\n汇总（{len(rows)} 对）：")
+        print(f"\n汇总（{len(rows)} 对，置信度门限 "
+              f"{'关' if a.min_conf > 1.0 else '%.2f' % a.min_conf}）：")
         print(f"  基线中位 {np.median(r[:, 0]):.2f} m   转角中位 {np.median(r[:, 1]):.1f}°   "
               f"整流有效中位 {np.median(r[:, 2]) * 100:.0f}%")
-        print(f"  视差误差中位 {np.median(r[:, 3]):.2f} px")
+        print(f"  视差误差中位 {np.median(r[:, 3]):.2f} px   P90 {np.median(r[:, 7]):.2f} px")
         print(f"  深度误差中位 {np.median(r[:, 4]) * 100:.1f} cm   P90 {np.median(r[:, 5]) * 100:.1f} cm")
+        print(f"  有效率：门限后/标签有效 {np.median(r[:, 8]) * 100:.0f}%   "
+              f"门限后/整流有效 {np.median(r[:, 9]) * 100:.0f}%")
         print("\n判据：")
         print("  · 真实数据 SGM 只有 2% 有效率 —— 若这里深度有效 >30%，神经网络的优势就成立了")
         print("  · 深度误差 <6 cm 才够喂 5 cm 体素的 TSDF")
