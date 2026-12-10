@@ -201,10 +201,59 @@ def quality_of(zs, sgs, rots):
     return score, dict(val=val, agree=agree, sg=sg, rot=rot, n=n)
 
 
+def _combine(zs, how):
+    """同一基线的两个方向（i+step / i-step）怎么合并。"""
+    if len(zs) == 1 or how == "best":
+        return max(zs, key=lambda z: np.isfinite(z).mean())
+    if how == "union":
+        Z = zs[0].copy()
+        for z in zs[1:]:
+            Z = np.where(np.isfinite(Z), Z, z)
+        return Z
+    with np.errstate(all="ignore"):
+        return np.nanmedian(np.stack(zs), 0).astype(np.float32)
+
+
+def _fuse_by_depth(per_step, zsplit):
+    """
+    🔴 **多基线按深度分段**（用户提的方向：远处要走得更远才能算准）。
+
+    深度误差 `δZ = Z²/(f·b)·δd`：短基线在近处够用且不会超量程，长基线在远处误差小。
+    所以：
+      · Z < zsplit  → 用**最短**基线
+      · Z >= zsplit → 用**较长**基线（能覆盖到就优先用长的）
+      · 空洞        → 任何有值的基线都能补
+
+    单基线时退化成"只有一个 step"，行为和旧版一致。
+    """
+    ks = sorted(per_step)                       # 短基线在前
+    Z = np.full(per_step[ks[0]].shape, np.nan, np.float32)
+    # 近处：最短基线
+    z0 = per_step[ks[0]]
+    near = np.isfinite(z0) & (z0 < zsplit)
+    Z[near] = z0[near]
+    # 远处：越长越优先（后面的覆盖前面的）
+    for k in ks[1:]:
+        z = per_step[k]
+        far = np.isfinite(z) & (z >= zsplit)
+        Z[far] = z[far]
+    # 补洞：任一基线有值就用（先短后长，短基线在近处更可信）
+    for k in ks:
+        z = per_step[k]
+        fill = np.isnan(Z) & np.isfinite(z)
+        Z[fill] = z[fill]
+    return Z
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scene", required=True)
     ap.add_argument("--step", type=int, default=2)
+    ap.add_argument("--steps", default="",
+                    help="多基线：逗号分隔的间隔列表（如 2,4）。近处用短基线、远处用长基线。"
+                         "留空 = 只用 --step 单基线")
+    ap.add_argument("--zsplit", type=float, default=3.0,
+                    help="分段距离（米）：Z < zsplit 用最短基线，Z >= zsplit 用较长基线")
     ap.add_argument("--ckpt", default=r"D:\Datasets\zipdepth\stereo_head_fix.pt")
     ap.add_argument("--out", required=True)
     ap.add_argument("--frames", type=int, default=100)
@@ -221,6 +270,7 @@ def main():
     ap.add_argument("--report", default="", help="把逐帧质量分写成 json")
     a = ap.parse_args()
     W, H = [int(x) for x in a.canvas.split("x")]
+    steps = sorted(int(x) for x in a.steps.split(",") if x.strip()) if a.steps else [a.step]
 
     scdir = os.path.join(DATA, a.scene)
     meta = json.load(open(os.path.join(scdir, "meta.json"), encoding="utf-8"))
@@ -237,26 +287,24 @@ def main():
         fA = fr[i]
         rgbA = half_rgb(read_rgb(scdir, fA["id"]))
         zs, sgs, rots = [], [], []
-        for pj in (i + a.step, i - a.step):
-            if pj < 0 or pj >= len(fr):
-                continue
-            r = _partner_depth(ctx, scdir, meta, fA, fr[pj], rgbA, W, H, SGBM, a.max_rot)
-            if r is None:
-                continue
-            zs.append(r["ZA"])
-            sgs.append(r["sg"])
-            rots.append(r["rot"])
-        if not zs:
+        per_step = {}
+        for step in steps:
+            zstep = []
+            for pj in (i + step, i - step):
+                if pj < 0 or pj >= len(fr):
+                    continue
+                r = _partner_depth(ctx, scdir, meta, fA, fr[pj], rgbA, W, H, SGBM, a.max_rot)
+                if r is None:
+                    continue
+                zstep.append(r["ZA"])
+                sgs.append(r["sg"])
+                rots.append(r["rot"])
+            if zstep:
+                per_step[step] = _combine(zstep, a.combine)
+                zs.extend(zstep)
+        if not per_step:
             continue
-        if len(zs) == 1 or a.combine == "best":
-            Z = max(zs, key=lambda z: np.isfinite(z).mean())
-        elif a.combine == "union":
-            Z = zs[0].copy()
-            for z in zs[1:]:
-                Z = np.where(np.isfinite(Z), Z, z)
-        else:
-            with np.errstate(all="ignore"):
-                Z = np.nanmedian(np.stack(zs), 0).astype(np.float32)
+        Z = _fuse_by_depth(per_step, a.zsplit)
         if np.isfinite(Z).mean() < 0.05:
             continue
         q, parts = quality_of(zs, sgs, rots)
