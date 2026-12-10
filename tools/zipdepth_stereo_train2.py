@@ -178,7 +178,7 @@ def split(meta):
     return tr, va
 
 
-def evaluate(net, fL, fR, gt, mk, idx, S, dmax, dev, batch=8):
+def evaluate(net, fL, fR, gt, mk, idx, S, dmax, dev, batch=16):
     """留出集上的视差误差（换算回 600 宽的像素）与各置信度门限下的有效率。"""
     import torch
     net.eval()
@@ -237,10 +237,16 @@ def main():
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--epochs", type=int, default=40)
-    ap.add_argument("--batch", type=int, default=6)
+    ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--pairs-per-epoch", type=int, default=0,
+                    help="每轮随机抽多少条（0 = 全量 8480）。缓存里 4 个变体共享同一几何对，"
+                         "全量一轮要 4 分钟；抽 4000 条一轮约 100 s，够跑几十轮。")
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--cfg", default="", help="cad=64,groups=8,agg=48,n_hg=2,ctx=32")
     ap.add_argument("--init", default=None)
+    ap.add_argument("--eval-ckpt", default=None,
+                    help="只评估：把这个 ckpt（net2 或老 StereoHead）放到同一套留出集上打分，"
+                         "用来跟新网络做公平对比。给了这个参数就不训练。")
     ap.add_argument("--out", default=r"D:\Datasets\zipdepth\stereo_net2.pt")
     a = ap.parse_args()
 
@@ -252,7 +258,19 @@ def main():
     fL, fR, gt, mk, meta = load_cache()
     S, dmax = meta["size"], meta["dmax"]
     tr, va = split(meta)
-    print(f"设备 {dev}  训练 {len(tr)}  留出 {len(va)}  size={S} dmax={dmax}")
+    print(f"设备 {dev}  训练 {len(tr)}  留出 {len(va)}  size={S} dmax={dmax}  "
+          f"每轮 {min(a.pairs_per_epoch, len(tr)) if a.pairs_per_epoch > 0 else len(tr)} 条")
+
+    if a.eval_ckpt:
+        from zipdepth_stereo_net2 import build_from_ckpt
+        ck = torch.load(a.eval_ckpt, map_location="cpu", weights_only=False)
+        net = build_from_ckpt(ck).to(dev)
+        net.load_state_dict(ck["state"])
+        res = evaluate(net, fL, fR, gt, mk, va, S, dmax, dev)
+        print(f"\n{a.eval_ckpt}（{ck.get('arch', 'StereoHead')}）  留出集 {len(va)} 条")
+        for t, (e, p90, cov) in sorted(res.items()):
+            print(f"  置信度 >{t:.1f}：视差误差中位 {e:.3f} px  P90 {p90:.2f} px  有效率 {cov * 100:.0f}%")
+        return
 
     cfg = parse_cfg(a.cfg)
     net = build_net2(dmax, 48, **cfg).to(dev)
@@ -262,7 +280,8 @@ def main():
         print(f"  从 {os.path.basename(a.init)} 接着训")
 
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
-    steps_per_ep = max(1, len(tr) // a.batch)
+    n_ep = a.pairs_per_epoch if 0 < a.pairs_per_epoch < len(tr) else len(tr)
+    steps_per_ep = max(1, n_ep // a.batch)
     sched = torch.optim.lr_scheduler.OneCycleLR(
         opt, max_lr=a.lr, total_steps=a.epochs * steps_per_ep, pct_start=0.15)
     amp = dev == "cuda"
@@ -271,9 +290,10 @@ def main():
     t_all = time.time()
     for ep in range(a.epochs):
         random.shuffle(tr)
+        tr_ep = tr[:n_ep]
         losses, t_ep = [], time.time()
         for s in range(steps_per_ep):
-            b = tr[s * a.batch:(s + 1) * a.batch]
+            b = tr_ep[s * a.batch:(s + 1) * a.batch]
             FL = torch.from_numpy(np.asarray(fL[b])).float().to(dev)
             FR = torch.from_numpy(np.asarray(fR[b])).float().to(dev)
             DT = torch.from_numpy(np.asarray(gt[b])).float().to(dev).unsqueeze(1)
@@ -289,6 +309,9 @@ def main():
             opt.step()
             sched.step()
             losses.append(float(loss.detach()))
+            if (s + 1) % 100 == 0:
+                print(f"    step {s + 1}/{steps_per_ep}  L1 {np.mean(losses[-100:]):.4f}  "
+                      f"({time.time() - t_ep:.0f}s)", flush=True)
         res = evaluate(net, fL, fR, gt, mk, va, S, dmax, dev)
         line = f"  epoch {ep + 1}/{a.epochs}  L1 {np.mean(losses):.4f}  ({time.time() - t_ep:.0f}s)"
         if res:
@@ -301,6 +324,11 @@ def main():
             key = e0[0] if e0 else 1e9
             if key < best[0]:
                 best = (key, {k: v.cpu().clone() for k, v in net.state_dict().items()})
+                # 🔴 **每轮一有提升就落盘**。第一版只把 best 存在内存里、跑完才 save，
+                #    结果一次 40 轮的训练跑了一个半小时被中断，全部白丢。
+                torch.save({"state": best[1], "dmax": dmax, "size": S, "arch": "net2",
+                            "cfg": cfg, "epoch": ep + 1, "holdoutPx": key}, a.out)
+                line += "  ★已存"
         print(line, flush=True)
 
     torch.save({"state": best[1] or net.state_dict(), "dmax": dmax, "size": S,

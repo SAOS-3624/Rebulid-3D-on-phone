@@ -84,7 +84,13 @@ class Ctx:
         import torch
         ck = torch.load(ckpt, map_location="cpu", weights_only=False)
         self.S, self.dmax = ck["size"], ck["dmax"]
-        self.net = build_net(self.dmax, 48)
+        # 🔴 ckpt 里带 `arch`：net2 是新架构（adapter + 分组相关 + 更宽 head），
+        #    用 `build_net` 加载会 shape 不匹配。留出集上 net2 3 轮就到 0.50 px（旧 head 1.39 px）。
+        if ck.get("arch") == "net2":
+            from zipdepth_stereo_net2 import build_net2
+            self.net = build_net2(self.dmax, 48, **ck.get("cfg", {}))
+        else:
+            self.net = build_net(self.dmax, 48)
         self.net.load_state_dict(ck["state"])
         self.net.eval()
         self.dev = "cuda" if torch.cuda.is_available() else "cpu"

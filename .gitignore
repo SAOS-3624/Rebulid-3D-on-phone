@@ -45,3 +45,7 @@ space3d/data-fuse/
 # 公平对比用的派生数据集（可由脚本重生成）
 space3d/data-gt29/
 space3d/data-gt600/
+space3d/data-q*/
+space3d/data-s*/
+space3d/data-cb-*/
+space3d/data-n2/

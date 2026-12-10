@@ -45,7 +45,9 @@ const scene = process.argv[2] && !process.argv[2].startsWith('--') ? process.arg
  * 这里两个模式用**完全相同的建图参数 + 评估代码**，数字才可比。
  */
 const USE_GT = process.argv.includes('--gt');
-const FUSE = path.join(ROOT, 'data-fuse', scene);
+// `--dir <目录>`：指定被评估的派生数据集（扫参数时每个配置一个目录，不能都读 data-fuse）
+const dirArg = process.argv.indexOf('--dir');
+const FUSE = dirArg > 0 ? path.resolve(process.argv[dirArg + 1]) : path.join(ROOT, 'data-fuse', scene);
 const REAL = path.join(ROOT, 'data-real', scene);
 if (!fs.existsSync(path.join(FUSE, 'meta.json'))) {
   console.error(`没有 ${FUSE}/meta.json，先跑 tools/stereo_fuse_export.py`);
