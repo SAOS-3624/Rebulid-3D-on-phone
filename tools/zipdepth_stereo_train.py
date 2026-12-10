@@ -176,8 +176,17 @@ def build_net(dmax=24, cin=48):
                 nn.Conv2d(32, 1, 3, 1, 1),
             )
 
-        def forward(self, fL, fR):
-            """fL/fR: (B,C,H,W) —— 1/4 分辨率特征。"""
+        def forward(self, fL, fR, return_conf=False):
+            """
+            fL/fR: (B,C,H,W) —— 1/4 分辨率特征。
+
+            `return_conf=True` 时额外返回**置信度**（soft argmin 分布的峰值概率）。
+            🔴 这个开关是为了"让网络在不确定处闭嘴"：
+            低纹理/暗区网络给不出可靠视差，但它仍然会输出一个数（soft argmin 总会给值），
+            硬撑出来的值误差能到 8 px（P90），投进 TSDF 就是幽灵。
+            有了置信度就能按阈值把"网络不确定"的像素标成无效，交给 SGBM 或留空。
+            默认关闭 ⇒ 现有 train/eval/real 的调用一个都不用改。
+            """
             B, C, H, W = fL.shape
             D = self.dmax
             # cost volume：左特征与右特征在每个视差档上逐通道相关（sum over C）
@@ -196,6 +205,10 @@ def build_net(dmax=24, cin=48):
             disp0 = (prob * dval).sum(1, keepdim=True)    # (B,1,H,W)
             ctx = self.ctx(fL)
             disp = disp0 + self.refine(torch.cat([disp0, ctx], 1))
+            if return_conf:
+                # 分布越尖（峰值概率高）越可信；平坦分布（低纹理）峰值低
+                conf = prob.max(1, keepdim=True).values
+                return disp, conf
             return disp
 
     return StereoHead(dmax, cin)
