@@ -115,7 +115,16 @@ def rectify_depth(depth, M_s, M_c, f, cx, cy, w, h):
     ys, xs = np.nonzero(np.isfinite(depth) & (depth > 0.3))
     Z = depth[ys, xs]
     ps = np.stack([(xs - cx) / f * Z, (cy - ys) / f * Z, Z], 1)      # 源相机系
-    pc = ps @ M_c @ M_s.T                                              # = M_cᵀ·M_s·p_s
+    # 🔴 **矩阵顺序：`ps @ M_s.T @ M_c`，不是 `ps @ M_c @ M_s.T`。**
+    #
+    # 推导（ps 是 N×3 的**行**向量）：
+    #   世界位移 = M_s·p_s  ⇒  行向量形式 `ps @ M_s.T`
+    #   整流相机系 = M_cᵀ·(世界位移)  ⇒  行向量形式 `(ps @ M_s.T) @ M_c`
+    # 第一版写成 `ps @ M_c @ M_s.T` —— 那是 M_c·M_sᵀ·p_s，两个旋转**次序反了**。
+    # 转角小（<6°）时两者数值接近，所以首帧对看着"还行"；转角一大就彻底错
+    # （实测 #1→#3 的标签自洽误差 327.9 cm）。这种 bug 不会报错，只会静默地
+    # 把标签（也就是训练目标和评估基准）全带偏。
+    pc = ps @ M_s.T @ M_c
     ok = pc[:, 2] > 0.3
     pc, xs2, ys2 = pc[ok], xs[ok], ys[ok]
     u = np.rint(cx + f * pc[:, 0] / pc[:, 2]).astype(int)
