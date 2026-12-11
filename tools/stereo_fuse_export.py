@@ -325,8 +325,18 @@ def main():
         good = np.isfinite(c["Z"])
         u[good] = np.clip(c["Z"][good] * 1000, 1, 65535).astype(np.uint16)
         open(os.path.join(a.out, "depth", c["id"] + ".u16.z"), "wb").write(zlib.compress(u.tobytes(), 6))
-        shutil.copy(os.path.join(scdir, "gray", c["id"] + ".u8.z"),
-                    os.path.join(a.out, "gray", c["id"] + ".u8.z"))
+        # 🔴 **gray 必须跟着降采样到和深度同尺寸**。
+        #    第一版直接 `shutil.copy` 复制的**原始 1200×680 灰度**，而 meta 写的是 600×340
+        #    ⇒ 下游 `photometricIcp` 用 `gray[y*600+x]` 索引，只读到整幅图的**前 1/4 行、
+        #    横向被 4 倍挤压**。表现是"光度 ICP 在融合深度上只有 118 内点、直接 fail"，
+        #    被误判成"融合深度的噪声把 ICP 打废了"——其实是灰度读错了。
+        import cv2
+        _raw = zlib.decompress(open(os.path.join(scdir, "gray", c["id"] + ".u8.z"), "rb").read())
+        _gw, _gh = meta["w"], meta["h"]
+        _g = np.frombuffer(_raw, dtype=np.uint8).reshape(_gh, _gw)
+        _g2 = cv2.resize(_g, (c["Z"].shape[1], c["Z"].shape[0]), interpolation=cv2.INTER_AREA)
+        open(os.path.join(a.out, "gray", c["id"] + ".u8.z"), "wb").write(
+            zlib.compress(_g2.tobytes(), 6))
 
     if not kept:
         print("没有任何帧可用")
