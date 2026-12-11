@@ -37,6 +37,8 @@
  * ```
  */
 
+import { basisOfYPR } from './scene/depth.js';
+
 /** 相机基 → 4×4（列 = [right up fwd] + 平移）。 */
 function poseOf(cam) {
   const b = cam.basis;
@@ -316,8 +318,28 @@ export function photometricIcpMultiStart(o) {
     ...rest
   } = o;
 
-  /** 沿 yaw/pitch 各偏移 (dy, dp) 度。 */
-  const shift = (dy, dp) => ({ ...cam, yaw: cam.yaw + dy, pitch: cam.pitch + dp });
+  /**
+   * 沿 yaw/pitch 各偏移 (dy, dp) 度。
+   *
+   * 🔴🔴 **必须同时重算 `basis`**。第一版只写 `{...cam, yaw: cam.yaw+dy}` ——
+   * 而 `photometricIcp` 内部通过 `poseOf(cam)` 直接读 **`cam.basis`**，`yaw` 字段根本不用。
+   * 于是 25 个"起点"其实全是同一个起点，多起点等于没做。
+   * （同一个坑在 `probe-multistart.mjs` 里也踩过一次，那次让"修 90%"变成假象。）
+   */
+  const shift = (dy, dp) => {
+    const y = cam.yaw + dy, p = cam.pitch + dp, r = (cam.roll ?? 0);
+    // 用项目**已验证**的 basisOfYPR（`scene/depth.js`），别手写 ——
+    // 手写版踩过坑（basis 算错，导致 25 个起点全部偏、选到 182° 的解）
+    const b = basisOfYPR(y, p, r);
+    return {
+      ...cam, yaw: y, pitch: p, roll: r,
+      basis: [
+        [b.right[0], b.up[0], b.fwd[0]],
+        [b.right[1], b.up[1], b.fwd[1]],
+        [b.right[2], b.up[2], b.fwd[2]],
+      ],
+    };
+  };
 
   const dyList = axisYaw ? rangeSymmetric(maxInit, stepInit) : [0];
   const dpList = axisPitch ? rangeSymmetric(maxInit / 2, stepInit) : [0];
@@ -334,8 +356,16 @@ export function photometricIcpMultiStart(o) {
         // 粗搜放宽内点门限：起点差时好点本来就少，不能因此判死
         minUsed: Math.max(150, (rest.minUsed ?? 300) / 2),
       });
-      // 🔴 **按内点数选**，不按 rms
-      if (r.ok && (!best || r.used > best.used)) best = r;
+      // 🔴 选择标准（踩过两次坑才定下来）：
+      //   ① **排除修正量超过搜索半径的解**：按内点数选会选到"转 180°"的解
+      //      （反向图像也相似、内点也多），实测转飞 183°。
+      //   ② 在剩下的里**按 rms 选**（灰度残差小 = 真的对齐了）。
+      if (!r.ok) continue;
+      // 角度差要处理 ±180° 环绕，否则"转了 182°"会被算成"差 -178°"漏过检查
+      const wrap = (d) => ((d % 360) + 540) % 360 - 180;
+      const dY = Math.abs(wrap(r.cam.yaw - cam.yaw)), dP = Math.abs(r.cam.pitch - cam.pitch);
+      if (dY > maxInit * 1.5 + 4 || dP > maxInit * 1.5 + 4) continue;
+      if (!best || r.rms < best.rms) best = r;
     }
   }
 

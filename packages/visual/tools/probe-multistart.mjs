@@ -32,11 +32,22 @@ const geod = (a, b) => {
 
 console.log('\n漂移   方式        残余误差  修正率   内点    耗时');
 for (const drift of [5, 10, 20]) {
-  const bad = { ...tCam, yaw: tCam.yaw + drift };
+  // 🔴🔴 **必须用 camOfFrame 重算 basis**。
+  //    第一版写 `{...tCam, yaw: tCam.yaw + drift}` —— 只改了 `yaw` 字段，
+  //    但 `photometricIcp` 内部用的是 `cam.basis`（`poseOf()` 直接读 basis），
+  //    所以**漂移根本没被注入**，ICP 一直在"从真值出发"，于是"修 90%"是假的。
+  //    用 camOfFrame 重算 basis 后，漂移才真正生效。（`probe-pgo.mjs` 就是这么写的，
+  //    所以它给出的"修不动"才是真实情况。）
+  const bad = camOfFrame(
+    { id: cur.id, pos: tCam.pos, yaw: tCam.yaw + drift, pitch: tCam.pitch, roll: tCam.roll ?? 0 },
+    s.meta);
+  bad.f = f; bad.cx = cx; bad.cy = cy;
   for (const [name, fn] of [
     ['单次', () => photometricIcp({ ...base, cam: bad, maxIter: 12, minUsed: 300 })],
-    ['多起点', () => photometricIcpMultiStart({ ...base, cam: bad, maxIter: 12, minUsed: 300,
-      maxInit: 16, stepInit: 8, coarseIters: 4 })],
+    // 🔴 步长必须 ≤ 收敛域（实测 2~3°）。8° 步长等于跳过所有能收敛的起点，
+    //    所以第一版"多起点无效"是步长的锅，不是方法不行。
+    ['多起点2°', () => photometricIcpMultiStart({ ...base, cam: bad, maxIter: 12, minUsed: 300,
+      maxInit: 24, stepInit: 2, coarseIters: 3, axisYaw: true, axisPitch: false })],
   ]) {
     const t0 = Date.now();
     const r = fn();
